@@ -1,0 +1,3 @@
+# 本地镜像克隆与构建产物, 不入 main 树(镜像以 mirror/* 分支形式存在)
+upstream/
+*.apk

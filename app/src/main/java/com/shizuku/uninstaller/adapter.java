@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -55,20 +54,13 @@ public class adapter extends BaseAdapter {
     public View getView(int position, View convertView, ViewGroup parent) {
         ViewHolder holder;
         if (convertView == null) {
-            convertView =  LayoutInflater.from(mContext).inflate(R.layout.r, null);
+            convertView = LayoutInflater.from(mContext).inflate(R.layout.r, null);
             holder = new ViewHolder();
             holder.texta = convertView.findViewById(R.id.a);
             holder.textb = convertView.findViewById(R.id.b);
             holder.imageButton = convertView.findViewById(R.id.c);
             holder.layout = convertView.findViewById(R.id.l);
             convertView.setTag(holder);
-            convertView.setOnKeyListener(new View.OnKeyListener() {
-                @Override
-                public boolean onKey(View view, int i, KeyEvent keyEvent) {
-                    Toast.makeText(mContext, "sdfsdf", Toast.LENGTH_SHORT).show();
-                    return false;
-                }
-            });
         } else {
 
             //对于已经加载过的item就直接使用，不需要再次加载了，这就是ViewHolder的作用
@@ -88,6 +80,25 @@ public class adapter extends BaseAdapter {
         LinearLayout layout;
     }
 
+    // [m1] 复制命令的统一入口（光实验室⑥-5：点击复制 / 自动复制共用）
+    void copyCmd(String cmd, String tip) {
+        ((ClipboardManager) mContext.getSystemService(Context.CLIPBOARD_SERVICE))
+                .setPrimaryClip(ClipData.newPlainText("c", cmd));
+        Toast.makeText(mContext, tip + ":\n" + cmd, Toast.LENGTH_SHORT).show();
+    }
+
+    // [m1] 保存命令的统一入口：保存 + 可选自动复制 + 刷新（光实验室⑥-5）
+    void save(SharedPreferences b, ViewHolder holder, EditText content, EditText name, CheckBox cb) {
+        String c = content.getText().toString();
+        b.edit().putString("content", c)
+                .putString("name", name.getText().toString())
+                .putBoolean("shell", cb.isChecked()).apply();
+        if (mContext.getSharedPreferences("data", 0).getBoolean("autocopy", false) && c.length() > 0) {
+            copyCmd(c, "已保存并复制到剪贴板");
+        }
+        init(holder, b);
+    }
+
     void init(ViewHolder holder, SharedPreferences b) {
 
 
@@ -96,6 +107,15 @@ public class adapter extends BaseAdapter {
 
         //用户是否设置了命令名称
         boolean existn = b.getString("name", null) == null || b.getString("name", null).length() == 0;
+
+        // [m1] 长按复制（原有行为保留），统一走 copyCmd
+        holder.layout.setOnLongClickListener(existc ? null : new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View view) {
+                copyCmd(b.getString("content", "ls -l"), "已复制该条命令至剪贴板");
+                return true;
+            }
+        });
 
         //这个点击事件是点击编辑命令
         View.OnClickListener voc = new View.OnClickListener() {
@@ -106,32 +126,28 @@ public class adapter extends BaseAdapter {
                 cb.setChecked(b.getBoolean("shell", false));
                 final EditText editText = v.findViewById(R.id.e);
                 editText.setText(b.getString("content", null));
+                final EditText editText1 = v.findViewById(R.id.a);
+                editText1.setText(b.getString("name", null));
 
                 editText.setOnKeyListener(new View.OnKeyListener() {
                     @Override
-                    public boolean onKey(View view, int i, KeyEvent keyEvent) {
+                    public boolean onKey(View view, int i, android.view.KeyEvent keyEvent) {
 
-                        if (keyEvent.getKeyCode()==KeyEvent.KEYCODE_ENTER&&keyEvent.getAction()==KeyEvent.ACTION_DOWN){
-                            b.edit().putString("content", editText.getText().toString()).putBoolean("shell", cb.isChecked()).apply();
-                            init(holder, b);
+                        if (keyEvent.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER && keyEvent.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                            save(b, holder, editText, editText1, cb);
                         }
 
 
                         return false;
                     }
                 });
-                final EditText editText1 = v.findViewById(R.id.a);
-                editText1.setText(b.getString("name", null));
-
                 editText1.setOnKeyListener(new View.OnKeyListener() {
                     @Override
-                    public boolean onKey(View view, int i, KeyEvent keyEvent) {
+                    public boolean onKey(View view, int i, android.view.KeyEvent keyEvent) {
 
-                            if (keyEvent.getKeyCode()==KeyEvent.KEYCODE_ENTER&&keyEvent.getAction()==KeyEvent.ACTION_DOWN){
-                                b.edit().putString("name", editText1.getText().toString()).putBoolean("shell", cb.isChecked()).apply();
-                                init(holder, b);
-                            }
-
+                        if (keyEvent.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER && keyEvent.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                            save(b, holder, editText, editText1, cb);
+                        }
 
                         return false;
                     }
@@ -146,8 +162,7 @@ public class adapter extends BaseAdapter {
                 new AlertDialog.Builder(mContext).setTitle("编辑命令").setView(v).setPositiveButton("完成", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        b.edit().putString("content", editText.getText().toString()).putString("name", editText1.getText().toString()).putBoolean("shell", cb.isChecked()).apply();
-                        init(holder, b);
+                        save(b, holder, editText, editText1, cb);
                     }
                 }).show();
             }
@@ -162,21 +177,25 @@ public class adapter extends BaseAdapter {
             public void onClick(View view) {
 
                 //这里会根据用户是否勾选了降权，来执行不同的命令
-                mContext.startActivity(new Intent(mContext, Exec.class).putExtra("content", b.getBoolean("shell", false) ? "whoami|grep root &> /dev/null && echo '提示:已将root降权至shell' 1>&2;" + mContext.getApplicationInfo().nativeLibraryDir + "/libchid.so 2000 " + b.getString("content", " ") + " || " + b.getString("content", " ") : b.getString("content", " ")));
+                // [m1] 执行前自动去前缀（光实验室⑥-2），历史保存的带前缀命令也能直接跑
+                String c = CmdUtil.strip(b.getString("content", " "));
+                if (c.length() == 0) return;
+                mContext.startActivity(new Intent(mContext, Exec.class).putExtra("content", b.getBoolean("shell", false) ? "whoami|grep root &> /dev/null && echo '提示:已将root降权至shell' 1>&2;" + mContext.getApplicationInfo().nativeLibraryDir + "/libchid.so 2000 " + c + " || " + c : c));
             }
         } : voc);
         holder.texta.setText(existn ? "空" : b.getString("name", "空"));
         holder.texta.setTextColor(existc ? mContext.getResources().getColor(R.color.b) : mContext.getResources().getColor(R.color.a));
         holder.textb.setText(existc ? "空" : b.getString("content", "空"));
-        holder.layout.setOnClickListener(voc);
-        holder.layout.setOnLongClickListener(existc ? null : new View.OnLongClickListener() {
+
+        // [m1] 单击行为可配置（光实验室⑥-5）：开「单击条目=复制命令」后单击即复制，编辑改走运行按钮/长按
+        SharedPreferences appSp = mContext.getSharedPreferences("data", 0);
+        holder.layout.setOnClickListener(appSp.getBoolean("clickcopy", false) && !existc
+                ? new View.OnClickListener() {
             @Override
-            public boolean onLongClick(View view) {
-                ((ClipboardManager) mContext.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("c", b.getString("content", "ls -l")));
-                Toast.makeText(mContext, "已复制该条命令至剪贴板:\n" + b.getString("content", "ls -l"), Toast.LENGTH_SHORT).show();
-                return true;
+            public void onClick(View view) {
+                copyCmd(b.getString("content", "ls -l"), "已复制该条命令至剪贴板");
             }
-        });
+        } : voc);
 
     }
 

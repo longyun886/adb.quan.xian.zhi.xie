@@ -2,6 +2,8 @@ package com.shizuku.uninstaller;
 
 import android.animation.ObjectAnimator;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.Service;
@@ -42,6 +44,8 @@ public class MainActivity extends Activity {
     int m;
     ListView d, e;
     EditText e1;
+    // [m1] 上一次自动导入的剪贴板内容，防止来回切模式时覆盖用户手工输入
+    String lastImported = null;
     ImageView iv;
     SharedPreferences sp;
     //shizuku监听授权结果
@@ -106,7 +110,7 @@ public class MainActivity extends Activity {
         //展示帮助界面
         View v = LayoutInflater.from(MainActivity.this).inflate(R.layout.help, null);
         ((TextView) v.findViewById(R.id.t3)).setText(Html.fromHtml("&nbsp;&nbsp;本应用<u><b><big>不会</big></b></u>收集您的任何信息，且完全不包含任何联网功能。继续使用则代表您同意上述隐私政策。<br>&nbsp;&nbsp;使用本应用需要您的设备已安装并激活Shizuku。<br>&nbsp;&nbsp;在后续的使用中，您可以<u><b><big>长按</big></b></u>主界面标题上的猫猫图案(如下图所示)来打开此帮助界面。"));
-        ((TextView) v.findViewById(R.id.t4)).setText(Html.fromHtml("&nbsp;&nbsp;--点击编辑某个栏目；长按复制该栏目中保存的命令。<br><br>&nbsp;&nbsp;--<u><b><big>单击</big></b></u>标题上的猫猫图案来切换APP为一次性运行命令的模式。<br><br>&nbsp;&nbsp;--点击主界面标题上的两个显示Shizuku状态的按钮中的任意一个，均可<u><b><big>刷新Shiuzku状态</big></b></u>。当然，关闭再打开本APP也是不错的刷新方法。<br><br>&nbsp;&nbsp;--如果您设备上的Shizuku服务是由root权限启动的，那么本APP在执行命令时也将具有root权限。假如您不希望<u><b><big>以如此高的权限执行命令</big></b></u>(大材小用)，您可以勾选命令编辑界面的“将root权限降至Shell”来让APP仅使用Shell权限执行命令。<br><br>&nbsp;&nbsp;--您可以点击本界面下方的设置按钮探索更多功能哦！"));
+        ((TextView) v.findViewById(R.id.t4)).setText(Html.fromHtml("&nbsp;&nbsp;--点击编辑某个栏目；长按复制该栏目中保存的命令。<br><br>&nbsp;&nbsp;--<u><b><big>单击</big></b></u>标题上的猫猫图案来切换APP为一次性运行命令的模式。<br><br>&nbsp;&nbsp;--点击主界面标题上的两个显示Shizuku状态的按钮中的任意一个，均可<u><b><big>刷新Shiuzku状态</big></b></u>。当然，关闭再打开本APP也是不错的刷新方法。<br><br>&nbsp;&nbsp;--如果您设备上的Shizuku服务是由root权限启动的，那么本APP在执行命令时也将具有root权限。假如您不希望<u><b><big>以如此高的权限执行命令</big></b></u>(大材小用)，您可以勾选命令编辑界面的“将root权限降至Shell”来让APP仅使用Shell权限执行命令。<br><br>&nbsp;&nbsp;--您可以点击本界面下方的设置按钮探索更多功能哦！<br><br>&nbsp;&nbsp;--<u><b><big>m1 增强</big></b></u>：进入一次性模式时<u><b>自动导入剪贴板命令</b></u>并自动去掉 adb shell / adb -s xx shell / su -c 前缀；执行完毕显示<u><b>中文结果提示</b></u>；设置里可开「导入后自动执行」「单击条目=复制命令」「保存命令后自动复制」。"));
         new AlertDialog.Builder(MainActivity.this)
                 .setTitle("使用帮助")
                 .setView(v)
@@ -137,6 +141,33 @@ public class MainActivity extends Activity {
                             public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
                                 sp.edit().putBoolean("20", b).apply();
                                 Toast.makeText(MainActivity.this, "重启APP后生效", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        // [m1] 新增三个开关（光实验室⑥-3/⑥-5）：自动执行 / 单击复制 / 保存后自动复制
+                        Switch S2 = v.findViewById(R.id.s2);
+                        S2.setChecked(sp.getBoolean("autoexec", false));
+                        S2.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                            @Override
+                            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                                sp.edit().putBoolean("autoexec", b).apply();
+                                Toast.makeText(MainActivity.this, b ? "已开启：剪贴板导入后自动执行（慎用，注意核对待执行命令）" : "已关闭自动执行", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        Switch S3 = v.findViewById(R.id.s3);
+                        S3.setChecked(sp.getBoolean("clickcopy", false));
+                        S3.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                            @Override
+                            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                                sp.edit().putBoolean("clickcopy", b).apply();
+                                Toast.makeText(MainActivity.this, b ? "已开启：单击条目=复制命令（长按仍可复制，编辑请点运行按钮左侧文字区）" : "已恢复：单击条目=编辑命令", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        Switch S4 = v.findViewById(R.id.s4);
+                        S4.setChecked(sp.getBoolean("autocopy", false));
+                        S4.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                            @Override
+                            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                                sp.edit().putBoolean("autocopy", b).apply();
                             }
                         });
                         dialog.setView(v);
@@ -192,6 +223,7 @@ public class MainActivity extends Activity {
         //单击猫猫头像的点击事件，让list变不可见，让EditText可见。
 
         flipAnimation(view);
+        lastImported = null;
         d.setVisibility(View.INVISIBLE);
         e.setVisibility(View.INVISIBLE);
         d.setAdapter(new adapter(this, new int[]{}));
@@ -241,6 +273,34 @@ public class MainActivity extends Activity {
                 });
             }
         });
+
+        // [m1] 剪贴板自动导入（光实验室⑥-1）：进入一次性模式时自动带入剪贴板命令，
+        // 并自动去掉 "adb shell / adb -s xx shell / su -c" 前缀（⑥-2）；
+        // 若设置里勾了「自动执行」（⑥-3），导入后直接执行。
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                String clip = cs == null ? "" : CmdUtil.strip(cs.toString().trim());
+                if (clip.length() > 0 && clip.length() <= 1000 && !clip.equals(lastImported)) {
+                    lastImported = clip;
+                    e1.setText(clip);
+                    if (sp.getBoolean("autoexec", false)) {
+                        Toast.makeText(MainActivity.this, "已自动导入剪贴板命令，自动执行中…", Toast.LENGTH_SHORT).show();
+                        e1.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                exe(e1);
+                            }
+                        }, 300);
+                    } else {
+                        Toast.makeText(MainActivity.this, "已自动导入剪贴板命令（已去前缀）", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
 
@@ -256,8 +316,12 @@ public class MainActivity extends Activity {
     public void exe(View view) {
 
         //EditText右边的执行按钮，点击后的事件
-        if (e1.getText().length() > 0)
-            startActivity(new Intent(this, Exec.class).putExtra("content", e1.getText().toString()));
+        // [m1] 执行前自动去前缀（光实验室⑥-2）：直接粘贴的 "adb shell pm grant ..." 也能跑
+        if (e1.getText().length() > 0) {
+            String cmd = CmdUtil.strip(e1.getText().toString());
+            if (cmd.length() > 0)
+                startActivity(new Intent(this, Exec.class).putExtra("content", cmd));
+        }
     }
 
 

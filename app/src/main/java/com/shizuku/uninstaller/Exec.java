@@ -29,6 +29,16 @@ public class Exec extends Activity {
     Thread h1, h2, h3;
     boolean br = false;
 
+    // [m1] 采样输出末尾片段，用于执行结束后生成中文提示（光实验室⑥-4）
+    final StringBuilder tailOut = new StringBuilder();
+    final StringBuilder tailErr = new StringBuilder();
+
+    private static void keepTail(StringBuilder sb, String line) {
+        sb.append(line).append('\n');
+        int len = sb.length();
+        if (len > 3000) sb.delete(0, len - 3000);
+    }
+
 
     //mHandler用于弱引用和主线程更新UI，为什么一定要这样搞呢，简单地说就是不这样就会报错、会内存泄漏。
     protected MyHandler mHandler = new MyHandler(this);
@@ -103,6 +113,9 @@ t2.requestFocus();
                         String inline;
                         while ((inline = mReader.readLine()) != null) {
 
+                            // [m1] 采样输出，供中文提示推断
+                            keepTail(tailOut, inline);
+
                             //如果TextView的字符太多了（会使得软件非常卡顿），或者用户退出了执行界面（br为true），则停止读取
                             if (t2.length() > 2000 || br) break;
                             Message msg = new Message();
@@ -125,6 +138,9 @@ t2.requestFocus();
                         BufferedReader mReader = new BufferedReader(new InputStreamReader(p.getErrorStream()));
                         String inline;
                         while ((inline = mReader.readLine()) != null) {
+
+                            // [m1] 采样报错，供中文提示推断
+                            keepTail(tailErr, inline);
 
                             //如果TextView的字符太多了（会使得软件非常卡顿），或者用户退出了执行界面（br为true），则停止读取
                             if (t2.length() > 2000 || br) break;
@@ -150,13 +166,18 @@ t2.requestFocus();
             p.waitFor();
 
             //获取命令返回值
-            String exitValue = String.valueOf(p.exitValue());
+            int exit = p.exitValue();
+
+            // [m1] 执行结果中文提示（光实验室⑥-4）：由返回值+输出特征推断一句人话
+            final String hint = CmdUtil.zhHint(exit, tailOut.toString(), tailErr.toString());
+            final boolean ok = (exit == 0);
 
             //显示命令返回值和命令执行时长
             t1.post(new Runnable() {
                 @Override
                 public void run() {
-                    t1.setText(String.format("返回值：%s\n执行用时：%.2f秒", exitValue, (System.currentTimeMillis() - time) / 1000f));
+                    t1.setTextColor(ok ? 0xFF00AA00 : 0xFFDD2222);
+                    t1.setText(String.format("【%s】\n返回值：%d\n执行用时：%.2f秒", hint, exit, (System.currentTimeMillis() - time) / 1000f));
                     setTitle("执行完毕");
                 }
             });

@@ -10,3 +10,6 @@ build/
 *.iml
 .idea/
 .DS_Store
+
+# m1: 本地签名材料不入源码树（密钥按仓留存于 adb 仓 main）
+*.p12

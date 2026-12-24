@@ -15,7 +15,9 @@ data class AppEntry(
     val label: String,
     val system: Boolean,
     val enabled: Boolean,
-    val uid: Int
+    val uid: Int,
+    /** m1②：新装应用置顶/排序用（ApplicationInfo.firstInstallTime，API 24+） */
+    val firstInstallTime: Long = 0L
 )
 
 /** 目标应用的可写清单 */
@@ -39,6 +41,10 @@ object Repo {
     @Volatile var loading = false
         private set
 
+    /** m1②：最后一次装载完成的时刻，用来判断快照是否“陈旧”到需要自动刷新 */
+    @Volatile var loadedAt: Long = 0L
+        private set
+
     private const val P_ACC = "android.permission.BIND_ACCESSIBILITY_SERVICE"
     private const val P_NL = "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
     private const val P_ADMIN = "android.permission.BIND_DEVICE_ADMIN"
@@ -60,7 +66,10 @@ object Repo {
         val pm = ctx.packageManager
         val list = ArrayList<AppEntry>(256)
         try {
-            for (ai in pm.getInstalledApplications(0)) {
+            // m1②：改用 getInstalledPackages——firstInstallTime 在 PackageInfo 上（ApplicationInfo 没有），
+            //      一次调用同时拿到 flags 与安装时间，字段语义与上游 getInstalledApplications 版一致
+            for (pi in pm.getInstalledPackages(0)) {
+                val ai = pi.applicationInfo ?: continue
                 if (ai.packageName == ctx.packageName) continue
                 list.add(
                     AppEntry(
@@ -72,7 +81,12 @@ object Repo {
                         },
                         system = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
                         enabled = ai.enabled,
-                        uid = ai.uid
+                        uid = ai.uid,
+                        firstInstallTime = try {
+                            pi.firstInstallTime
+                        } catch (t: Throwable) {
+                            0L
+                        }
                     )
                 )
             }
@@ -80,6 +94,7 @@ object Repo {
         }
         apps = list.sortedBy { it.label.lowercase() }
         loaded = true
+        loadedAt = System.currentTimeMillis()   // m1②：记录快照时刻，供卡片打开时判断要不要自动刷新
         loading = false
     }
 
@@ -160,19 +175,64 @@ object Repo {
 
 object Log {
     private val buf = ArrayDeque<String>()
-    private val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    /** m1③：带日期——持久化后跨重启的记录要能分清是哪天的 */
+    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+    private const val MAX = 300
+
+    /** m1③：持久化目标文件（files/log.txt）。init 之后 add 自动落盘，重启读回 */
+    @Volatile private var file: java.io.File? = null
+    private var writes = 0
+
+    /** 必须在入口 Activity onCreate 里先调用一次（记录持久化 · 需求③） */
+    fun init(ctx: Context) {
+        if (file != null) return
+        val f = java.io.File(ctx.filesDir, "log.txt")
+        try {
+            if (f.exists()) {
+                val lines = f.readLines().filter { it.isNotBlank() }
+                if (lines.size > MAX) f.writeText(lines.takeLast(MAX).joinToString("\n") + "\n")
+                synchronized(buf) {
+                    buf.clear()
+                    f.readLines().filter { it.isNotBlank() }.takeLast(MAX).forEach { buf.addLast(it) }
+                }
+            }
+        } catch (t: Throwable) {
+        }
+        file = f
+    }
 
     fun add(s: String) {
         synchronized(buf) {
             val line = fmt.format(Date()) + "  " + if (s.length > 90) s.take(90) + "…" else s
             buf.addLast(line)
-            while (buf.size > 300) buf.removeFirst()
+            while (buf.size > MAX) buf.removeFirst()
+            try {
+                file?.appendText(line + "\n")
+                if (++writes % 100 == 0) trim()
+            } catch (t: Throwable) {
+            }
         }
     }
 
     fun all(): List<String> = synchronized(buf) { buf.toList() }
 
-    fun clear() = synchronized(buf) { buf.clear() }
+    fun clear() = synchronized(buf) {
+        buf.clear()
+        try {
+            file?.delete()
+        } catch (t: Throwable) {
+        }
+    }
+
+    /** 文件超限时截断头部，保留最近 MAX 条 */
+    private fun trim() {
+        val f = file ?: return
+        try {
+            val lines = f.readLines().filter { it.isNotBlank() }
+            if (lines.size > MAX + 50) f.writeText(lines.takeLast(MAX).joinToString("\n") + "\n")
+        } catch (t: Throwable) {
+        }
+    }
 }
 
 object Prefs {
@@ -188,4 +248,41 @@ object Prefs {
     /** 首次进入：免责声明 + 其他产品提示只弹一次 */
     fun greeted(ctx: Context): Boolean = sp(ctx).getBoolean("greeted", false)
     fun setGreeted(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("greeted", v).apply()
+
+    // ---------- m1：新键 ----------
+
+    /** ② 搜索历史（\u0001 分隔，最多 15 条） */
+    fun searchHistory(ctx: Context): List<String> =
+        sp(ctx).getString("search_hist", "").orEmpty().split('\u0001').filter { it.isNotBlank() }
+
+    fun addSearch(ctx: Context, q: String) {
+        val q0 = q.trim()
+        if (q0.isEmpty()) return
+        val l = searchHistory(ctx).toMutableList()
+        l.removeAll { it.equals(q0, true) }
+        l.add(0, q0)
+        while (l.size > 15) l.removeAt(l.size - 1)
+        sp(ctx).edit().putString("search_hist", l.joinToString("\u0001")).apply()
+    }
+
+    fun clearSearch(ctx: Context) = sp(ctx).edit().putString("search_hist", "").apply()
+
+    /** ② 应用页排序：默认按名称，可切「最近安装优先」 */
+    fun appsRecentFirst(ctx: Context): Boolean = sp(ctx).getBoolean("apps_recent", false)
+    fun setAppsRecentFirst(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("apps_recent", v).apply()
+
+    /** ② 选应用弹窗排序：卡片默认「最近安装优先」（最新装的应用置顶显示） */
+    fun pickRecentFirst(ctx: Context): Boolean = sp(ctx).getBoolean("pick_recent", true)
+    fun setPickRecentFirst(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("pick_recent", v).apply()
+
+    /** ① 强停自动化两个勾选：单个 / 批次 */
+    fun fsAutoSingle(ctx: Context): Boolean = sp(ctx).getBoolean("fs_auto_single", false)
+    fun setFsAutoSingle(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("fs_auto_single", v).apply()
+
+    fun fsAutoBatch(ctx: Context): Boolean = sp(ctx).getBoolean("fs_auto_batch", false)
+    fun setFsAutoBatch(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("fs_auto_batch", v).apply()
+
+    /** ① 新装水位基线：只处理 firstInstallTime 大于它的应用；首次调用只立基线 */
+    fun fsBaseline(ctx: Context): Long = sp(ctx).getLong("fs_baseline", 0L)
+    fun setFsBaseline(ctx: Context, v: Long) = sp(ctx).edit().putLong("fs_baseline", v).apply()
 }

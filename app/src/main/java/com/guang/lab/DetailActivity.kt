@@ -224,14 +224,20 @@ class DetailActivity : Activity() {
     private fun freeze() {
         val e = entry
         val toFreeze = e == null || e.enabled
-        io.execute {
-            val r = Ops.run(this, if (toFreeze) "freeze" else "unfreeze", pkg)
-            Log.add((if (toFreeze) "冻结 " else "解冻 ") + pkg + " → " + if (r.ok) "ok" else "fail")
-            main.post {
-                report(if (toFreeze) "冻结" else "解冻", r)
-                fill()
+        val exec = {
+            io.execute {
+                val r = Ops.run(this, if (toFreeze) "freeze" else "unfreeze", pkg)
+                Log.add((if (toFreeze) "冻结 " else "解冻 ") + pkg + " → " + if (r.ok) "ok" else "fail")
+                main.post {
+                    report(if (toFreeze) "冻结" else "解冻", r)
+                    fill()
+                }
             }
         }
+        // m1③：冻结属于危险操作，尊重「危险操作二次确认」总开关（需求③）
+        if (toFreeze && Prefs.confirm(this)) {
+            confirm("冻结 " + (e?.label ?: pkg), "禁用后应用会从桌面消失、无法启动，可用「解冻」恢复。", true) { exec() }
+        } else exec()
     }
 
     private fun grantAll(revoke: Boolean) {

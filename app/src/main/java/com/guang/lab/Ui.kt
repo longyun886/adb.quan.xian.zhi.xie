@@ -24,6 +24,8 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -186,12 +188,12 @@ fun Activity.ask(title: String, hint: String, onOk: (String) -> Unit) {
 fun Activity.report(title: String, r: Priv.R, script: String? = null) {
     val items = Ops.parse(r.out)
     if (items.isEmpty()) {
+        var msg = if (r.out.isBlank()) "没有输出（通道：${r.chan.title}）" else r.out.trim().takeLast(1600)
+        // m1④：失败时给一句人话提示
+        if (!r.ok) ModHint.zh(r.out)?.let { msg += "\n\n【提示】" + it }
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage(
-                if (r.out.isBlank()) "没有输出（通道：${r.chan.title}）"
-                else r.out.trim().takeLast(1600)
-            )
+            .setMessage(msg)
             .setPositiveButton("知道了", null)
             .show()
         return
@@ -231,6 +233,14 @@ fun Activity.report(title: String, r: Priv.R, script: String? = null) {
             sb.setSpan(ForegroundColorSpan(col(R.color.fg_2)), d, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
+    // m1④：有失败项时附一句人话提示（ROM 拒写 / 权限拒绝 / 只读…）
+    if (failCount > 0) {
+        ModHint.zh(r.out)?.let {
+            val d = sb.length
+            sb.append("\n\n【提示】").append(it)
+            sb.setSpan(ForegroundColorSpan(col(R.color.warn_amber)), d, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
     val b = AlertDialog.Builder(this)
         .setTitle(title)
         .setMessage(sb)
@@ -241,19 +251,40 @@ fun Activity.report(title: String, r: Priv.R, script: String? = null) {
 
 // ---------- 选应用 ----------
 
-class PickAdapter(private val ctx: Context, private val all: List<AppEntry>) : BaseAdapter() {
+class PickAdapter(private val ctx: Context, private var all: List<AppEntry>) : BaseAdapter() {
     private val pool = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
     private val shown = ArrayList<AppEntry>(all)
 
+    /** m1②：最近安装优先（默认开，最新装的应用置顶显示） */
+    private var recentFirst = false
+    private var lastQuery = ""
+
+    /** m1②：🔄 刷新后换新数据源（保持当前排序与查询） */
+    fun resubmit(list: List<AppEntry>) {
+        all = list
+        setQuery(lastQuery)
+    }
+
+    fun setSort(recent: Boolean) {
+        recentFirst = recent
+        setQuery(lastQuery)
+    }
+
     fun setQuery(q: String) {
+        lastQuery = q
         val s = q.trim().lowercase()
+        val base = if (s.isEmpty()) all else all.filter { it.label.lowercase().contains(s) || it.pkg.lowercase().contains(s) }
         shown.clear()
-        if (s.isEmpty()) shown.addAll(all) else shown.addAll(
-            all.filter { it.label.lowercase().contains(s) || it.pkg.lowercase().contains(s) }
+        shown.addAll(
+            if (recentFirst) base.sortedByDescending { it.firstInstallTime }
+            else base.sortedBy { it.label.lowercase() }
         )
         notifyDataSetChanged()
     }
+
+    /** m1②：当前展示列表的 (首字母 → 首个位置) 段表，供右侧索引条用 */
+    fun sections(): List<Pair<String, Int>> = sectionsOf(shown)
 
     override fun getCount(): Int = shown.size
     override fun getItem(position: Int): AppEntry = shown[position]
@@ -287,15 +318,47 @@ class PickAdapter(private val ctx: Context, private val all: List<AppEntry>) : B
     }
 }
 
+/**
+ * 选应用弹窗（首页 7 卡片共用入口）。
+ * m1②：打开卡片即自动刷新——快照超过 1 秒就先在后台重载 Repo，装载完（或 1.5s 兜底）再弹出；
+ * 弹窗内另有 🔄 手动刷新兜底按钮、排序切换（默认「最近安装优先」）、搜索历史记忆、右侧字母索引。
+ */
 fun Activity.pickApp(title: String, filter: (AppEntry) -> Boolean = { true }, onPick: (AppEntry) -> Unit) {
     if (!Repo.loaded) Repo.load(this)
-    val all = Repo.apps.filter(filter)
+    val done = java.util.concurrent.atomic.AtomicBoolean(false)
+    val show = {
+        if (done.compareAndSet(false, true)) doPickApp(title, filter, onPick)
+    }
+    // m1②：快照陈旧 → 后台重载后再弹（后台失败也有旧快照可用）
+    if (Repo.loadedAt > 0 && System.currentTimeMillis() - Repo.loadedAt > 1000) {
+        val t = Thread {
+            try {
+                Repo.load(this)
+            } catch (t: Throwable) {
+            }
+            runOnUiThread { show() }
+        }
+        t.isDaemon = true
+        t.start()
+        Handler(Looper.getMainLooper()).postDelayed(show, 1500)
+    } else {
+        show()
+    }
+}
+
+private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onPick: (AppEntry) -> Unit) {
+    var all = Repo.apps.filter(filter)
     if (all.isEmpty()) {
         toast("没有可选应用")
         return
     }
+    var recentFirst = Prefs.pickRecentFirst(this)
 
     val root = box(true, 14f, 10f)
+
+    // 搜索框 + 🔄 手动刷新（m1②：自动刷新的兜底按钮）
+    val topRow = box(false)
+    topRow.gravity = Gravity.CENTER_VERTICAL
     val search = EditText(this).apply {
         hint = "搜索应用 / 包名"
         textSize = 14f
@@ -309,20 +372,79 @@ fun Activity.pickApp(title: String, filter: (AppEntry) -> Boolean = { true }, on
         }
         setPadding(px(12f), px(9f), px(12f), px(9f))
     }
+    topRow.addView(search, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    val refresh = tv("🔄", 15f, R.color.accent_purple).apply {
+        gravity = Gravity.CENTER
+        setPadding(px(10f), 0, px(10f), 0)
+        isClickable = true
+    }
+    topRow.addView(refresh, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    root.add(topRow)
+
+    // 排序切换 + 搜索历史 chips（m1②）
+    val toolScroll = HorizontalScrollView(this)
+    toolScroll.isHorizontalScrollBarEnabled = false
+    val tools = box(false)
+    val sortChip = pill(
+        if (recentFirst) "排序 · 最近安装" else "排序 · 名称",
+        if (recentFirst) R.color.bg_0 else R.color.fg_1,
+        if (recentFirst) R.color.accent_purple else R.color.card_alt
+    )
+    sortChip.isClickable = true
+    tools.addView(sortChip)
+    val histHolder = box(false)
+    tools.addView(histHolder)
+    toolScroll.addView(tools)
+    root.add(toolScroll, 6f)
+
+    // 列表 + 右侧字母索引条（m1②）
     val adapter = PickAdapter(this, all)
+    val frame = FrameLayout(this)
     val list = ListView(this).apply {
         divider = null
         dividerHeight = 0
         setBackgroundColor(Color.TRANSPARENT)
         setSelector(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        setPadding(0, px(4f), px(16f), px(4f))
+        clipToPadding = false
         this.adapter = adapter
     }
-    root.add(search)
-    root.addFill(list, 8f)
+    frame.addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    val stripHolder = FrameLayout(this)
+    frame.addView(
+        stripHolder,
+        FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL)
+    )
+    root.addFill(frame, 8f)
+
+    fun rebuildHist() {
+        histHolder.removeAllViews()
+        if (search.text.isBlank()) {
+            for (h in Prefs.searchHistory(this).take(6)) {
+                val p = pill(h, R.color.fg_1, R.color.card_alt)
+                p.isClickable = true
+                p.setOnClickListener {
+                    search.setText(h)
+                    search.setSelection(h.length)
+                }
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.leftMargin = px(6f)
+                histHolder.addView(p, lp)
+            }
+        }
+    }
+
+    fun rebuildStrip() {
+        stripHolder.removeAllViews()
+        val secs = adapter.sections()
+        if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list))
+    }
 
     val dlg = AlertDialog.Builder(this).setTitle(title).setView(root).setNegativeButton("取消", null).create()
     list.setOnItemClickListener { _, _, pos, _ ->
         val e = adapter.getItem(pos)
+        val q = search.text.toString().trim()
+        if (q.isNotEmpty()) Prefs.addSearch(this, q)   // m1②：搜索历史记忆
         dlg.dismiss()
         onPick(e)
     }
@@ -330,10 +452,47 @@ fun Activity.pickApp(title: String, filter: (AppEntry) -> Boolean = { true }, on
         override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
             adapter.setQuery(s?.toString().orEmpty())
+            rebuildHist()
+            rebuildStrip()
         }
 
         override fun afterTextChanged(s: Editable?) {}
     })
+    refresh.setOnClickListener {
+        toast("刷新中…")
+        val t = Thread {
+            try {
+                Repo.load(this)
+            } catch (t: Throwable) {
+            }
+            runOnUiThread {
+                all = Repo.apps.filter(filter)
+                if (all.isEmpty()) {
+                    toast("没有可选应用")
+                    dlg.dismiss()
+                } else {
+                    adapter.resubmit(all)
+                    rebuildStrip()
+                    toast("列表已刷新")
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+    sortChip.setOnClickListener {
+        recentFirst = !recentFirst
+        Prefs.setPickRecentFirst(this, recentFirst)
+        sortChip.text = if (recentFirst) "排序 · 最近安装" else "排序 · 名称"
+        sortChip.setTextColor(col(if (recentFirst) R.color.bg_0 else R.color.fg_1))
+        (sortChip.background as? GradientDrawable)?.setColor(col(if (recentFirst) R.color.accent_purple else R.color.card_alt))
+        adapter.setSort(recentFirst)
+        rebuildStrip()
+    }
+
+    adapter.setSort(recentFirst)   // 应用默认排序（卡片：最新安装置顶显示）
+    rebuildHist()
+    rebuildStrip()
     dlg.show()
     try {
         val dm = resources.displayMetrics

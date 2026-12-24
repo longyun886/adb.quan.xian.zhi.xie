@@ -48,6 +48,10 @@ class MainActivity : Activity() {
     private var uninstalled: List<String> = emptyList()
     private var uninstalledLoaded = false
     private var adbState: TextView? = null
+    // m1②：应用页右侧字母索引条 + 搜索历史行
+    private var stripHolder: FrameLayout? = null
+    private var listRef: ListView? = null
+    private var histHolder: LinearLayout? = null
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
         if (code == REQ_SHIZUKU) {
@@ -59,6 +63,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.init(this)   // m1③：记录持久化——拉后台/重启不丢（需求③）
 
         val root = box(true)
         root.setBackgroundColor(Color.TRANSPARENT)   // 用主题的 bg_app 渐变
@@ -106,6 +111,11 @@ class MainActivity : Activity() {
             val ping = Priv.exec(this, "id; echo MARK_$?", 15_000)
             android.util.Log.i("GuangLab", "probe ok=" + ping.ok + " chan=" + ping.chan.title + " out=" + ping.out.trim().take(160))
             Repo.load(this)
+            // m1①：打开本体时自动获取最新安装的APP自动执行（按「单个/批次」两个勾选，需求①）
+            try {
+                ModAuto.onBootCheck(this)
+            } catch (t: Throwable) {
+            }
             main.post {
                 if (tab == 0 || tab == 1) select(tab)
                 // 重装/换签名后 Shizuku 那边没有本应用的授权记录（binder 层判 false，
@@ -318,8 +328,36 @@ class MainActivity : Activity() {
             4 -> pickApp("选择要卸载的应用（系统 / 第三方）") { doUninstall(it) }
             5 -> restorePick()
             6 -> grayDialog()
-            7 -> pickApp("选择要强制停止的应用") { e ->
-                runBg { after(Ops.run(this, "forcestop", e.pkg), "强制停止 · " + e.label) }
+            7 -> forceStopCard()   // m1①：先自动刷新+按两勾选自动执行，否则落回②手动挑
+        }
+    }
+
+    /**
+     * m1①：强制停止卡片（需求①②）。
+     * 点击卡片→强制刷新 Repo→看「上次之后新装」的应用：
+     *  · 只有 1 个且勾了「单个」→ 自动强停它
+     *  · 多个且勾了「批次」→ 全部自动强停
+     *  · 不满足勾选条件（针对不确定安全的新装）→ 弹选择窗（自动刷新过、最新安装置顶、带历史/索引/🔄）
+     */
+    private fun forceStopCard() {
+        runBg {
+            try {
+                Repo.load(this)
+            } catch (t: Throwable) {
+            }
+            val fresh = ModAuto.freshApps(this)
+            val doSingle = fresh.size == 1 && Prefs.fsAutoSingle(this)
+            val doBatch = fresh.size > 1 && Prefs.fsAutoBatch(this)
+            if (fresh.isNotEmpty() && (doSingle || doBatch)) {
+                val sb = StringBuilder()
+                for (e in fresh) sb.append(Ops.run(this, "forcestop", e.pkg).out)
+                after(Priv.R(true, sb.toString(), Priv.lastChan), "自动强停新装 · " + fresh.size + " 个（" + fresh.joinToString("、") { it.label } + "）")
+            } else {
+                main.post {
+                    pickApp("选择要强制停止的应用") { e ->
+                        runBg { after(Ops.run(this, "forcestop", e.pkg), "强制停止 · " + e.label) }
+                    }
+                }
             }
         }
     }
@@ -375,8 +413,48 @@ class MainActivity : Activity() {
             lp.rightMargin = px(8f)
             chips.addView(p, lp)
         }
+        // m1②：排序切换（名称 ↔ 最近安装）
+        val recent = Prefs.appsRecentFirst(this)
+        val sortP = pill(
+            if (recent) "排序·最近安装" else "排序·名称",
+            if (recent) R.color.bg_0 else R.color.fg_1,
+            if (recent) R.color.accent_purple else R.color.card_alt
+        )
+        sortP.isClickable = true
+        sortP.setOnClickListener {
+            Prefs.setAppsRecentFirst(this, !Prefs.appsRecentFirst(this))
+            select(1)   // 重建本页（搜索词/筛选字段都保留）
+        }
+        val lpS = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lpS.rightMargin = px(8f)
+        chips.addView(sortP, lpS)
+        // m1②：🔄 手动刷新兜底按钮（自动刷新失败时还有一双手动）
+        val refreshP = pill("🔄", R.color.bg_0, R.color.accent_purple)
+        refreshP.isClickable = true
+        refreshP.setOnClickListener {
+            runBg {
+                try {
+                    Repo.load(this)
+                } catch (t: Throwable) {
+                }
+                uninstalledLoaded = false
+                main.post {
+                    refreshApps()
+                    toast("列表已刷新")
+                }
+            }
+        }
+        chips.addView(refreshP)
         chipsRow.addView(chips)
         top.addView(chipsRow)
+
+        // m1②：搜索历史 chips（搜索框为空时显示，点按回填）
+        val histScroll = HorizontalScrollView(this)
+        histScroll.isHorizontalScrollBarEnabled = false
+        val hh = box(false)
+        histScroll.addView(hh)
+        histHolder = hh
+        top.addView(histScroll)
         root.addView(top)
 
         val list = ListView(this).apply {
@@ -384,7 +462,7 @@ class MainActivity : Activity() {
             dividerHeight = px(0.5f)
             setBackgroundColor(Color.TRANSPARENT)
             setSelector(ColorDrawable(Color.TRANSPARENT))
-            setPadding(0, px(4f), 0, px(4f))
+            setPadding(0, px(4f), px(16f), px(4f))   // 右侧留位给索引条（m1②）
             clipToPadding = false
         }
         val ad = AppAdapter()
@@ -395,12 +473,23 @@ class MainActivity : Activity() {
             quickActions(ad.getItem(pos))
             true
         }
-        root.addFill(list)
+        // m1②：列表套一层 Frame，右侧叠字母索引条
+        val frame = FrameLayout(this)
+        frame.addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val sh = FrameLayout(this)
+        frame.addView(
+            sh,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL)
+        )
+        stripHolder = sh
+        listRef = list
+        root.addFill(frame)
         refreshApps()
         return root
     }
 
     private fun openDetail(pkg: String) {
+        if (search.isNotBlank()) Prefs.addSearch(this, search.trim())   // m1②：搜索历史记忆
         startActivity(Intent(this, DetailActivity::class.java).putExtra("pkg", pkg))
     }
 
@@ -455,7 +544,38 @@ class MainActivity : Activity() {
             else -> data
         }
         if (q.isNotEmpty()) data = data.filter { it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+        if (Prefs.appsRecentFirst(this)) data = data.sortedByDescending { it.firstInstallTime }   // m1②：最新安装置顶
         ad.submit(data)
+        rebuildHist()
+        rebuildStrip()
+    }
+
+    /** m1②：搜索历史 chips（搜索词为空时显示，点按回填搜索框） */
+    private fun rebuildHist() {
+        val hh = histHolder ?: return
+        hh.removeAllViews()
+        if (search.isNotBlank()) return
+        for (h in Prefs.searchHistory(this).take(6)) {
+            val p = pill(h, R.color.fg_1, R.color.card_alt)
+            p.isClickable = true
+            p.setOnClickListener {
+                search = h
+                select(1)
+            }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = px(8f)
+            hh.addView(p, lp)
+        }
+    }
+
+    /** m1②：重建右侧字母索引条（数据里实际出现的首字母） */
+    private fun rebuildStrip() {
+        val holder = stripHolder ?: return
+        val ad = appsAdapter ?: return
+        val lv = listRef ?: return
+        holder.removeAllViews()
+        val secs = ad.sections()
+        if (secs.size >= 4) holder.addView(indexStrip(secs, lv))
     }
 
     private inner class AppAdapter : BaseAdapter() {
@@ -467,6 +587,9 @@ class MainActivity : Activity() {
             data.addAll(list)
             notifyDataSetChanged()
         }
+
+        /** m1②：当前列表的 (首字母 → 首个位置) 段表，供右侧索引条用 */
+        fun sections(): List<Pair<String, Int>> = sectionsOf(data)
 
         override fun getCount(): Int = data.size
         override fun getItem(position: Int): AppEntry = data[position]
@@ -803,11 +926,45 @@ class MainActivity : Activity() {
         c2.addView(sw)
         root.add(c2, 12f)
 
+        // m1①：强制停止 · 新装应用自动化（单个/批次两个勾选，需求①）
+        val cFs = card()
+        cFs.addView(tv("强制停止 · 新装应用自动化", 15f, R.color.fg_0, true))
+        cFs.addView(
+            tv(
+                "勾上后：打开本应用或点「强制停止」卡片时，自动对「上次之后新安装」的应用直接执行强制停止（针对确认安全的应用，不用再手动挑）。",
+                11f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, px(8f)) }
+        )
+        val swS = Switch(this)
+        swS.text = "单个：新装 1 个 → 自动强停"
+        swS.textSize = 12.5f
+        swS.setTextColor(col(R.color.fg_0))
+        swS.isChecked = Prefs.fsAutoSingle(this)
+        swS.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swS.setOnCheckedChangeListener { _, b -> Prefs.setFsAutoSingle(this, b) }
+        cFs.addView(swS)
+        val swB = Switch(this)
+        swB.text = "批次：新装多个 → 全部强停"
+        swB.textSize = 12.5f
+        swB.setTextColor(col(R.color.fg_0))
+        swB.isChecked = Prefs.fsAutoBatch(this)
+        swB.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swB.setOnCheckedChangeListener { _, b -> Prefs.setFsAutoBatch(this, b) }
+        cFs.addView(swB)
+        cFs.addView(
+            tv(
+                "不勾选时（针对不确定安全的新装应用）：打开卡片只自动刷新列表、最新安装置顶，由你手动挑。首次启用只建立水位基线不翻旧账；系统应用与 Shizuku 类服务端不参与。",
+                10.5f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, 0) }
+        )
+        root.add(cFs, 12f)
+
         val c3 = card()
         c3.addView(tv("关于", 15f, R.color.fg_0, true))
         c3.addView(
             tv(
-                "光 · 实验室 1.0\n" +
+                "光 · 实验室 1.60-m1（增强版）\n" +
+                        "新装应用自动化 · 列表自动刷新/最新置顶/字母索引/搜索历史 · 记录持久化 · ROM 拒写中文提示\n" +
                         "所有操作都通过 shell 写系统，不弹设置页、不模拟点击。\n" +
                         "通道：Shizuku（newProcess 直写）/ 无线调试 ADB / Root。\n" +
                         "签名级权限 shell 也无权授予，失败属正常。",
@@ -1144,6 +1301,39 @@ class MainActivity : Activity() {
             var last = Priv.R(false, "无服务", Priv.Kind.NONE)
             for (c in t.accessibility) last = Ops.run(this, "acc_on", e.pkg, c)
             after(last, "无障碍 · " + e.label)
+            // m1⑤：写不进去时，引导用「无障碍管理器」补足（需求⑤）
+            val failed = !last.ok || Ops.parse(last.out).any { it.state == St.FAIL }
+            if (failed) {
+                main.post { accFallback(e) }
+            }
+        }
+    }
+
+    /** m1⑤：无障碍写入失败 → 引导用无障碍管理器补足 */
+    private fun accFallback(e: AppEntry) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("无障碍没写进去？")
+            .setMessage(
+                e.label + " 的无障碍服务没有写入成功——部分 ROM 不接受对无障碍服务列表的 shell 写入（需求④）。\n\n" +
+                        "可以用「无障碍管理器」补足：它支持直接开关、锁定服务与保活（com.accessibilitymanager.pro），" +
+                        "镜像在 adb 仓 mirror/accessibility-manager 分支。"
+            )
+            .setPositiveButton("打开无障碍管理器") { _, _ -> launchAccManager() }
+            .setNegativeButton("知道了", null)
+            .show()
+    }
+
+    private fun launchAccManager() {
+        try {
+            val i = packageManager.getLaunchIntentForPackage("com.accessibilitymanager.pro")
+            if (i != null) {
+                startActivity(i)
+                return
+            }
+        } catch (t: Throwable) {
+        }
+        confirm("未安装「无障碍管理器」", "开源于 luqijun9/AccessibilityManager。现在去它的 GitHub 页面看看？", false) {
+            openUrl("https://github.com/luqijun9/AccessibilityManager")
         }
     }
 

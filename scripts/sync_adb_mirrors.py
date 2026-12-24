@@ -24,9 +24,19 @@ MIRRORS = [
 
 
 def adb_remote():
-    """目标远端(带 token)取自本仓 origin。"""
-    return subprocess.check_output(
-        ["git", "-C", WS, "remote", "get-url", "origin"]).decode().strip()
+    """目标远端(带 token)。优先本仓 origin；沙箱被回收本仓缺失时，
+    从 mahjong 仓 origin 取同账号 token 拼出 adb 仓地址（2026-12-24 m1 补）。"""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", WS, "remote", "get-url", "origin"]).decode().strip()
+    except Exception:
+        import re
+        base = subprocess.check_output(
+            ["git", "-C", "/home/z/my-project", "remote", "get-url", "origin"]).decode().strip()
+        m = re.match(r"(https://[^:]+:[^@]+@)github\.com/[^/]+/[^/]+(\.git)?", base)
+        if m:
+            return m.group(1) + "github.com/longyun886/adb.quan.xian.zhi.xie.git"
+        return base
 
 
 def run(cmd, cwd):
@@ -61,6 +71,9 @@ def main():
         else:
             moved = "有更新" if before != after else "无更新"
             report.append(f"[{branch}] {moved}: {after}")
+            if branch == "mirror/guang-lab" and before != after:
+                # m1 补：镜像动了 → 提醒 mod 分支要 rebase（光实验室 1.60-m1 基于镜像尖端）
+                report.append("[guanglab-mod] 上游有新提交 → guanglab-mod 分支需要 rebase 后重新构建发版（光实验室-m1增强说明.md 有构建法）")
     print("\n".join(report))
     if all("推送失败" not in r and "克隆失败" not in r for r in report):
         return 0

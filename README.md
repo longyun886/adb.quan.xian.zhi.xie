@@ -9,10 +9,11 @@
 
 | 上游 | 镜像分支 | 状态 |
 | --- | --- | --- |
-| [Yukstarlight/guang-lab](https://github.com/Yukstarlight/guang-lab) 光·实验室 | `mirror/guang-lab` | 已镜像，8 commits |
+| [Yukstarlight/guang-lab](https://github.com/Yukstarlight/guang-lab) 光·实验室 | `mirror/guang-lab` | 已镜像（与上游 main 同尖 = v1.60） |
 | [luqijun9/AccessibilityManager](https://github.com/luqijun9/AccessibilityManager) 无障碍管理器 | `mirror/accessibility-manager` | 已镜像，451 commits |
 | [WuDi-ZhanShen/ShizukuRunner](https://github.com/WuDi-ZhanShen/ShizukuRunner) Shizuku 命令执行器 | `mirror/shizukurunner` | 已镜像，14 commits |
 | —（本仓增强版） | `shizukurunner-mod` | 上游之上 + m1 增强提交 |
+| —（本仓增强版） | `guanglab-mod` | 上游之上 + 光实验室 1.60-m1 增强提交 |
 
 ## 二、ShizukuRunner v13-m1 · 六项增强（需求⑥，已交付）
 
@@ -37,24 +38,35 @@
 全部 7 张卡片走 `Repo.apps` 全局单例；「应用」页与卡片选应用弹窗消费同一份列表；列表只在启动时 `Repo.load()` 装载一次，之后**永不重载**——新装应用不重启 App 就看不到。
 这对需求①②③意味着什么、改造点在哪，见 [docs/光实验室-7卡片架构结论.md](docs/光实验室-7卡片架构结论.md)。
 
-## 四、待办路线（需求①-⑤，光实验室本体改造）
+## 四、光实验室 1.60-m1 · 本体五项增强（需求①-⑤，已交付）
+
+**下载**：Releases → `v1.60-m1` → `GuangLab_1.60_m1.apk`（versionCode 9，新钥签名，覆盖上游需先卸载）
+**源码**：`guanglab-mod` 分支（上游全量历史 + m1 增强提交）。逐项细节见 [docs/光实验室-m1增强说明.md](docs/光实验室-m1增强说明.md)。
+
+| # | 需求 | 实现 |
+| --- | --- | --- |
+| ① | 强停卡片：新装应用自动执行（单个/批次两勾选） | 设置页两个开关；打开本体与点击卡片两触发点；firstInstallTime 水位基线，首次只立基线不翻旧账；系统应用/Shizuku 服务端排除 |
+| ② | 不勾选时：卡片自动刷新、最新安装置顶、搜索历史记忆/排序/字母索引；🔄 兜底 | 弹窗打开前快照超 1s 自动后台重载（1.5s 兜底）；弹窗默认「最近安装优先」可切名称；历史 chips（15 条去重落盘）；右侧字母条（只列实际出现的首字母，点按直达）；应用页与弹窗各一个🔄手动刷新按钮（**要不要的答案：要**，证据见 docs 结论） |
+| ③ | 危险操作拦截/确认/提示；最近操作持久化 | Log 落盘 files/log.txt 启动读回（重启不丢）；详情页「冻结」补确认；确认文案均带恢复路径 |
+| ④ | ROM 不接受 AppOp 写入的处置提示 | ModHint.zh() 报告末尾人话提示（复用 ShizukuRunner m1 zhHint 模式） |
+| ⑤ | 无障碍缺陷用无障碍管理器补足 | acc_on 失败 → 引导框：已装则拉起 com.accessibilitymanager.pro，未装则引到项目页；**管理器本体加自动/手动刷新排下一轮** |
+
+## 五、待办路线（余项）
 
 | # | 需求 | 状态 |
 | --- | --- | --- |
-| ① | 强制停止卡片：新装应用自动定位/自动执行（单选+批次两勾选） | 待做（前置：③ 的持久化 + ② 的最新置顶） |
-| ② | 未勾选时：卡片打开自动刷新、最新安装置顶、搜索历史记忆/排序/字母索引；手动刷新🔄兜底 | 待做；**手动刷新按钮有必要**——Repo 快照不会自己更新，见 docs 结论 |
-| ③ | 危险操作拦截/确认/提示；最近操作持久化（退出后台/重启不丢） | 待做（Log.all() 目前只存内存） |
-| ④ | ROM 不接受 AppOp 写入的处置提示 | ShizukuRunner m1 已给中文提示；光实验室本体待做 |
-| ⑤ | 用无障碍管理器补足光实验室无障碍缺陷 + 管理器加自动/手动刷新 | 待做（镜像已就位） |
-| ⑥ | ShizukuRunner 六项增强 | **已完成，见上** |
+| ⑤后半 | 无障碍管理器本体加自动刷新 + 手动刷新 | 待做（LSPosed 混合工程，单独一版） |
+| ⑥后续 | ShizukuRunner v17+13 融合（五挂钩，基线已定稿） | 待做（FUSION_v17_m1_作业图.md） |
 | ⑦ | 三上游定期镜像同步 | **已完成**：`scripts/sync_adb_mirrors.py` + 每周一 09:00 定时任务 |
 
-## 五、仓库结构
+## 六、仓库结构
+
 
 ```
 ├── README.md / 光实验室.md        本说明 + 需求原件
 ├── ShizukuRunner-main.zip          用户上传的上游原始 zip（存档）
 ├── ShizukuRunner-mod/               m1 增强版完整源码（= shizukurunner-mod 分支快照）
+├── guanglab_mod.p12 / KEYING.md      光实验室 m1 签名钥 + 两钥台账
 ├── docs/                            分析结论与增强说明
 └── scripts/sync_adb_mirrors.py      镜像周更脚本（定时任务调用）
 ```

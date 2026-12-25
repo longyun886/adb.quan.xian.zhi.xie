@@ -694,8 +694,9 @@ class MainActivity : Activity() {
                         "· 页面矮装不下时自动收缩字号，全部字母始终可见可点\n" +
                         "· 缩放时的状态提示显示在搜索框里（金色高亮），松手自动还原\n\n" +
                         "【🦼 轮椅模式（无线调试配对）】\n" +
-                        "· 第一击：武装 120 秒，自动打开开发者选项，无障碍自动滚动找到「无线调试」并点进去；开关没开替你开；万一滚过头会自动回滚\n" +
-                        "· 第二击：无障碍代点「使用配对码配对设备」，6 位配对码自动读取、自动配对；配对码也会出现在系统通知里\n" +
+                        "· 第一击：武装 120 秒，自动打开开发者选项——设置自己滚到「无线调试」行并高亮，无障碍代点进去；开关没开替你开、代点「使用配对码配对设备」，弹码后自动读码自动配对（弹窗不发事件时每 0.4 秒补扫，不靠滚屏）\n" +
+                        "· 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配；配对码也会出现在系统通知里\n" +
+                        "· 每步点完自动验证，失败自动重试（有限次）；全程不发一屏滚动，不会再滑进已配对列表\n" +
                         "· 无障碍监听没开时会先引导开启，之后由通道/保活自动维持\n\n" +
                         "【设置页】应用预设（新装应用自动强停/授权，可单个/批次）· 索引字号滑块 · 保活开关"
             )
@@ -930,7 +931,7 @@ class MainActivity : Activity() {
         c2.addView(rWheel)
         c2.addView(
             tv(
-                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动打开开发者选项并滚到「无线调试」（开关没开由无障碍代开）；第二击由无障碍代点「使用配对码配对设备」，码自动读、自动配。无障碍监听没开时会先引导开启。",
+                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动打开开发者选项并定位到「无线调试」（设置自己滚过去；开关没开由无障碍代开、代点「使用配对码配对设备」）。第二击是备用：万一自动链卡住，你手动点「使用配对码配对设备」，码照样自动读、自动配。无障碍监听没开时会先引导开启。",
                 10.5f, R.color.fg_2
             ).apply { setPadding(0, px(5f), 0, 0) }
         )
@@ -964,8 +965,8 @@ class MainActivity : Activity() {
         r2.addCell(btn("立即配对", true) {
             val code = input.text.toString().trim()
             if (code.length != 6) {
-                // m5：没填码 → 当作轮椅模式第一击：自动跳开发者选项并滚到无线调试，码由无障碍读
-                toast("没填 6 位码——走轮椅模式：已跳开发者选项，正自动滚到「无线调试」")
+                // m5：没填码 → 当作轮椅模式第一击：自动跳开发者选项并定位到无线调试，码由无障碍读
+                toast("没填 6 位码——走轮椅模式：已跳开发者选项并定位到「无线调试」")
                 wheelStart()
             } else {
                 toast("正在配对…")
@@ -1170,19 +1171,24 @@ class MainActivity : Activity() {
 
     private fun wheelArm() {
         Wheel.arm(this)
-        toast("轮椅模式已武装（120 秒）：自动打开开发者选项并滚到「无线调试」，开关没开替你开，弹出配对码即自动配对")
+        toast("轮椅模式已武装（120 秒）：自动打开开发者选项并定位到「无线调试」（设置自己滚过去并高亮），开关没开替你开，配对码一出现即自动配对")
         if (!jumpWirelessDebugging()) {
             toast("打不开开发者选项，请手动前往：设置 → 系统 → 开发者选项 → 无线调试")
         }
     }
 
     /**
-     * m6：打开正常的开发者选项页，剩下交给无障碍（滚动找「无线调试」行 → 点进开关页 → 代开开关 → 代点配对码）。
-     * m5 的 SubSettings + :settings:fragment 直跳在 HyperOS 上会「启动成功却黑屏」
-     * （真机反馈：轮椅模式黑屏而 ShizukuX 不黑——ShizukuX 正是开正常页面再由无障碍点），已删除。
+     * m8（ShizukuX 同款导航）：打开正常的开发者选项页，并带上
+     * `:settings:fragment_args_key=toggle_adb_wireless`——设置应用自己滚到「无线调试」行
+     * 并高亮（设置搜索跳转同款机制，全 ROM 通用，HyperOS 实测可用）。无障碍不再自己滚屏
+     * （m6/m7 的「找不到无线调试」「滚到已配对列表」就是无障碍滚动一跳一整页导致的）。
+     * m5 的 SubSettings + :settings:fragment 直跳在 HyperOS 上会「启动成功却黑屏」，已删。
      */
     private fun jumpWirelessDebugging(): Boolean = try {
-        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        startActivity(
+            Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+        )
         true
     } catch (t: Throwable) {
         false

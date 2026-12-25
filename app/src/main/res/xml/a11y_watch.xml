@@ -1,3 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<accessibility-service android:description="@string/a11y_watch_desc" android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged" android:accessibilityFeedbackType="feedbackGeneric" android:notificationTimeout="100" android:accessibilityFlags="flagDefault" android:canRetrieveWindowContent="true"
+<!--
+  m8：对齐 ShizukuX 的 accessibility_service_config.xml——
+  · flagIncludeNotImportantViews：设置页偏好项摘要/弹窗说明文字常被标成 not-important，
+    不带此 flag 会被无障碍框架剪枝，节点树里根本读不到（读不到配对码/找不到行的隐形根因之一）；
+  · flagRetrieveInteractiveWindows：多窗枚举（弹窗与页面同显时取对活动窗口）；
+  · notificationTimeout 100→300ms：滚屏/弹码时事件洪峰降级，补扫 burst 兜底不丢帧。
+-->
+<accessibility-service android:description="@string/a11y_watch_desc" android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged" android:accessibilityFeedbackType="feedbackGeneric" android:notificationTimeout="300" android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews" android:canRetrieveWindowContent="true"
   xmlns:android="http://schemas.android.com/apk/res/android" />

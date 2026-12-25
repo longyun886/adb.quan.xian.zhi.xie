@@ -73,14 +73,21 @@ object A11yTools {
 }
 
 /**
- * m4 · 轮椅模式（配对辅助）：
+ * m4 起 · 轮椅模式（配对辅助），m8 按 ShizukuX 的 AdbPairingAccessibilityService 架构重做：
  *
- * 之前的无线调试配对要「分屏」或「背下 6 位码再切回来填」；
- * 轮椅模式让本应用的无障碍监听服务替你干这两步：
- *   第一击：点「🦼 轮椅模式」——武装 120 秒，自动跳开发者选项；
- *   第二击：点系统里的「使用配对码配对设备」——弹窗一出现，
- *           配对码被无障碍读到，自动走 Adb.pair 完成配对。
- * （若监听服务够快，连第二击都能替你点。）
+ * 之前的思路（m6/m7）是「无障碍自己滚屏找行」——真机上无障碍一滚一整页，要么滚过头
+ * 落到「已配对设备」段，要么行始终不在视野里「找不到无线调试」。ShizukuX 从头到尾
+ * 不滚一行屏：第一击就是带 `:settings:fragment_args_key=toggle_adb_wireless` 的开发者
+ * 选项 intent——设置应用自己滚到「无线调试」行并高亮（设置搜索跳转同款机制，全 ROM
+ * 通用，HyperOS 实测可用）。无障碍只做三件事：
+ *   · 点行 / 保开关 / 点「使用配对码配对设备」——一次性点击标志，点过不重点，
+ *     事后验证失败才自动作废标志重试（ShizukuX one-shot + verification 同款）；
+ *   · 读弹窗里的 6 位码——弹码可能一个无障碍事件都不发（HyperOS / Android 17 同款坑），
+ *     所以事件停了码还没读到，就每 400ms 持续补扫活动窗口（ShizukuX readAgain 同款）；
+ *   · 配对端口不读屏、不怕「页面连接端口」串门——Adb.pair 本来就走 mDNS 现发现。
+ *
+ * 第一击：点「🦼 轮椅模式」——武装 120 秒，自动跳开发者选项（设置自己滚到无线调试行）；
+ * 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配。
  *
  * 这也是「Shizuku ↔ 无障碍」回环的右半边：
  * 无障碍辅助拿到 ADB 通道 → 通道静默开无障碍（应用预设）→ 循环成立。
@@ -88,56 +95,86 @@ object A11yTools {
 object Wheel {
 
     private const val WINDOW_MS = 120_000L
-    @Volatile private var busy = false
-    /** m5：每个代点目标的上次点击时刻（毫秒）——事件流驱动 + 6 秒节流，防抖防连点 */
-    private val lastClick = HashMap<String, Long>()
-    /** m6：已滚动次数（屏外行不在节点树，得滚进视野；m7 过头回滚也计入，进详情页时重置） */
-    private var scrolls = 0
-    /** m7：上一个事件在不在无线调试详情页（换页时重置滚动预算） */
-    private var wasDetail = false
 
-    // m7：页面识别关键词——详情页三件套：配对码入口 / IP 地址 / 已配对设备
-    private val PAIR_ENTRY_KEYS = listOf("使用配对码", "pairing code")
+    // ---------- m8：状态机（一次性点击 + 事后验证 + 有界重试；事件流只推进状态，不再节流重打） ----------
+
+    /** 配对流程进行中（读到码后置位，防止 burst 与事件双路重入） */
+    @Volatile
+    private var busy = false
+
+    /** 已点开发者选项页「无线调试」行（验证没进详情页才允许重试） */
+    @Volatile private var rowClicked = false
+    private var rowTries = 0
+
+    /** 已点详情页总开关（验证没开上才允许重试） */
+    @Volatile private var switchClicked = false
+    private var switchTries = 0
+
+    /** 已点「使用配对码配对设备」（弹窗 8 秒没出码才允许重点一次） */
+    @Volatile private var pairClicked = false
+    private var pairTries = 0
+
+    /** 验证代数：新调度的验证自动作废旧的（ShizukuX timeoutGeneration 同款） */
+    @Volatile private var verifyGen = 0
+
+    /** 补扫 burst 代数：每个新事件重开一轮，旧轮自动作废 */
+    @Volatile private var burstGen = 0
+    @Volatile private var svcRef: AccessibilityService? = null
+
+    // 兜底滚动（仅开发者选项页，fragment_args_key 失效的 ROM 才用得上）：5 屏一轮回（3 前 2 后）来回找行
+    private var lastScrollAt = 0L
+    private var scrolls = 0
+
+    // 页识别关键词——详情页三件套：配对码入口 / IP 地址 / 已配对设备
+    private val PAIR_ENTRY_KEYS = listOf("使用配对码", "配对码配对", "通过配对码", "pairing code", "Pair with code")
     private val DETAIL_KEYS = PAIR_ENTRY_KEYS + listOf("IP 地址", "IP address", "已配对设备", "Paired device")
     private val DEV_KEYS = listOf("开发者选项", "Developer options", "USB 调试", "USB debugging")
+    private val WD_KEYS = listOf("无线调试", "Wireless debugging")
 
     fun arm(ctx: Context) {
         busy = false
-        scrolls = 0
-        wasDetail = false
-        lastClick.clear()
+        rowClicked = false; rowTries = 0
+        switchClicked = false; switchTries = 0
+        pairClicked = false; pairTries = 0
+        lastScrollAt = 0L; scrolls = 0
+        verifyGen++
+        burstGen++
         Prefs.setWheelUntil(ctx, System.currentTimeMillis() + WINDOW_MS)
     }
 
     fun armed(ctx: Context): Boolean = Prefs.wheelUntil(ctx) > System.currentTimeMillis()
 
-    fun disarm(ctx: Context) = Prefs.setWheelUntil(ctx, 0L)
+    fun disarm(ctx: Context) {
+        Prefs.setWheelUntil(ctx, 0L)
+        verifyGen++
+        burstGen++
+    }
 
     /**
-     * com.android.settings 的窗口事件到了。五步自动化链，能走几步走几步：
-     *   1) 配对码弹窗：读到 6 位码 → 直接配对（终极目标）；
-     *   2) 「使用配对码配对设备」按钮：代点（无线调试详情页上）；
-     *   3) 「无线调试」总开关：没开就代开（开发者选项页 / 详情页都适用）；
-     *   4) 开发者选项页的「无线调试」行：代点进入详情页；
-     *   5) 目标都不在屏上：滚动找（m6——行在屏外时不在节点树里，
-     *      必须先滚进视野 4 才能命中；ShizukuX 同款路线）。
-     * m7（真机反馈：不黑屏了但「找不到无线调试」「进详情页却滑到已配对列表」）：
-     *   · 行识别重写——设置页文字在子 TextView、点击容器在父行、开关是行的兄弟，
-     *     m6 的 findClickable/findSwitch 要求「文字+可点击/可勾选同节点」真机永远匹配不上；
-     *   · 页识别——只有开发者选项页才点「无线调试」行（详情页点同名标题会把总开关点灭）；
-     *   · 过头回滚——整页 SCROLL_FORWARD 会把「使用配对码」跳到屏外落进「已配对设备」段，
-     *     见到已配对列表而见不到配对码入口时改滚 BACKWARD，一进一退必收敛。
-     * 必须在 armed 状态才会动手；代点 6 秒/滚动 2.5 秒节流，事件到了重试，120 秒内收敛。
+     * com.android.settings 的窗口事件到了。能走几步走几步（点行 → 保开关 → 点配对码入口 → 读码），
+     * 每一步都是「一次性点击 + 事后验证」：验证失败自动作废标志，由下一帧（事件或补扫 burst）重试。
+     * 必须在 armed 状态才会动手；120 秒内收敛，超时自然解除。
      */
     fun onSettings(svc: AccessibilityService, event: AccessibilityEvent) {
+        svcRef = svc
         if (busy) return
         val root = try {
             svc.rootInActiveWindow
         } catch (t: Throwable) {
             null
         } ?: return
+        try {
+            if (process(svc, root)) return
+        } catch (t: Throwable) {
+        }
+        // 事件停了码还没读到（弹码可能一个事件都不发）→ 持续补扫；补扫同时兼作卡住重试的驱动
+        kickBurst()
+    }
 
-        // 1) 配对码弹窗：全树收文本，找「去掉空格后恰好 6 位数字」的那个节点
+    /** 处理一帧设置窗口树；返回 true = 已读到码、配对流程已接管 */
+    @Synchronized
+    private fun process(svc: AccessibilityService, root: AccessibilityNodeInfo): Boolean {
+        // 1) 配对码弹窗：全树收文本，找「去掉空格后恰 6 位数字」的那个节点
         val texts = ArrayList<CharSequence>()
         walk(root, texts, 0)
         for (t in texts) {
@@ -156,83 +193,156 @@ object Wheel {
                 }
                 busy = false
             }.start()
-            return
+            return true
         }
 
-        // 页识别（m7）：详情页认 IP 地址/配对码入口/已配对设备；开发者选项页认标题与「USB 调试」
+        // 2) 页识别（m7）：详情页认 IP 地址/配对码入口/已配对设备；开发者选项页认标题与「USB 调试」
         val isDetail = hasText(root, DETAIL_KEYS)
         val isDev = !isDetail && hasText(root, DEV_KEYS)
-        if (isDetail && !wasDetail) scrolls = 0   // 刚进详情页：滚动预算重开
-        wasDetail = isDetail
 
-        // 2) 无线调试详情页上的「使用配对码配对设备」：代点（原 m4 逻辑，改为节流重试）
-        if (throttle("pairbtn")) {
-            val node = findRow(root, listOf("使用配对码", "配对码配对", "Pair device with pairing code", "pairing code"))
-            if (node != null) {
-                mark("pairbtn")
-                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                Log.add("轮椅模式：已代点「使用配对码配对设备」")
-                return
+        // 3) 无线调试详情页：先保总开关 ON，再点「使用配对码配对设备」（全是一次性点击 + 验证）。
+        //    m6/m7 教训：详情页上绝不滚动（一滚就滑过配对码入口、落进已配对列表）
+        if (isDetail) {
+            val sw = findSwitch(root)
+            if (sw != null) {
+                val on = try {
+                    sw.isChecked
+                } catch (t: Throwable) {
+                    false
+                }
+                if (on) {
+                    clickPairEntry(root)
+                } else if (!switchClicked && switchTries < 3) {
+                    switchClicked = true
+                    switchTries++
+                    sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    Log.add("轮椅模式：已代开「无线调试」总开关（第 $switchTries 次）")
+                    verify(2_500) { if (switchTries < 3) switchClicked = false }   // 没开上 → 允许重试
+                }
+                return false
             }
+            // 总开关没找到但配对码入口在（个别 ROM 布局）→ 直接点入口
+            clickPairEntry(root)
+            return false
         }
 
-        // 3) 「无线调试」总开关：在详情页/开发者选项页上，没开就替用户打开
-        if (throttle("wdswitch")) {
-            val sw = findSwitch(root, listOf("无线调试", "Wireless debugging"))
-            if (sw != null && !sw.isChecked) {
-                mark("wdswitch")
-                sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                Log.add("轮椅模式：已代开「无线调试」开关")
-                return
+        // 4) 开发者选项页：代点「无线调试」行进详情页（fragment_args_key 已让设置自己滚到并高亮该行）
+        if (isDev) {
+            if (!rowClicked && rowTries < 3) {
+                val node = findRow(root, WD_KEYS)
+                if (node != null) {
+                    rowClicked = true
+                    rowTries++
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    Log.add("轮椅模式：已代点「无线调试」进入开关页（第 $rowTries 次）")
+                    verify(2_500) { if (rowTries < 3) rowClicked = false }   // 没进详情页 → 允许重试
+                    return false
+                }
             }
-        }
-
-        // 4) 还在开发者选项页：代点「无线调试」行进详情页
-        //    m7 加页识别：详情页的同名标题/总开关行绝不能点（会把开关点灭）
-        if (throttle("wdrow") && isDev) {
-            val node = findRow(root, listOf("无线调试", "Wireless debugging"))
-            if (node != null) {
-                mark("wdrow")
-                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                Log.add("轮椅模式：已代点「无线调试」进入开关页")
-                return
-            }
-        }
-
-        // 5) 目标都还不在屏上（屏外的行不在节点树里）→ 滚动寻找
-        //    m7：整页一跳会跳过头——详情页落到「已配对设备」段还不见配对码入口时回滚；
-        //    滚太深连页都认不出时每 4 屏回摇 1 屏，避免在列表底部空转
-        if (throttle("scroll", 2_500) && scrolls < 24) {
-            val sc = findScrollable(root)
-            if (sc != null) {
-                mark("scroll")
+            // 兜底：行确实不在视野（fragment_args_key 失效的 ROM 才会走到）→ 有界滚动来回找；
+            // 2 秒一屏、最多 12 屏，5 屏一轮回（3 前 2 后）——不再一路 FORWARD 冲到底
+            val now = System.currentTimeMillis()
+            if (rowTries < 3 && scrolls < 12 && now - lastScrollAt > 2_000) {
+                val sc = findScrollable(root) ?: return false
+                lastScrollAt = now
                 scrolls++
-                val overshot = isDetail && !hasText(root, PAIR_ENTRY_KEYS) &&
-                        hasText(root, listOf("已配对设备", "Paired device"))
-                val back = overshot || (!isDetail && !isDev && scrolls % 4 == 0)
+                val fwd = (scrolls - 1) % 5 < 3
                 sc.performAction(
-                    if (back) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    if (fwd) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 )
-                Log.add(if (back) "轮椅模式：滚过了，回滚找目标…" else "轮椅模式：滚动寻找「无线调试」…")
+                Log.add("轮椅模式：兜底滚动找「无线调试」行（第 $scrolls 屏，无高亮定位的 ROM 才会走到）")
+            }
+            return false
+        }
+
+        // 5) 既不是开发者选项页也不是详情页（设置首页等）：等 fragment_args_key 落页 / 用户自己走到位
+        return false
+    }
+
+    /** 点「使用配对码配对设备」：一次性点击 + 8 秒验证（弹窗没出码 → 作废标志允许重点，最多 2 次） */
+    @Synchronized
+    private fun clickPairEntry(root: AccessibilityNodeInfo) {
+        if (pairClicked || pairTries >= 2) return
+        val node = findRow(root, PAIR_ENTRY_KEYS) ?: return
+        pairClicked = true
+        pairTries++
+        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        Log.add("轮椅模式：已代点「使用配对码配对设备」（第 $pairTries 次）")
+        verify(8_000) {
+            if (!busy && pairTries < 2) {
+                pairClicked = false
+                Log.add("轮椅模式：配对码弹窗未出现，准备重点")
             }
         }
     }
 
-    /** 节流窗口内未点过才允许尝试（点击成功才 mark） */
-    private fun throttle(tag: String, ms: Long = 6_000): Boolean =
-        System.currentTimeMillis() - (lastClick[tag] ?: 0L) >= ms
-
-    private fun mark(tag: String) {
-        lastClick[tag] = System.currentTimeMillis()
+    /** 延时验证：新调度的验证自动作废旧的（ShizukuX timeoutGeneration 同款） */
+    private fun verify(ms: Long, block: () -> Unit) {
+        val g = ++verifyGen
+        Thread {
+            try {
+                Thread.sleep(ms)
+            } catch (t: Throwable) {
+                return@Thread
+            }
+            if (g != verifyGen) return@Thread
+            try {
+                block()
+            } catch (t: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
     }
 
-    /** "123 456"/"123456" 都认；端口（5 位）、IP、含汉字/字母的一律不算 */
+    /**
+     * 补扫 burst（ShizukuX readAgain 同款）：事件流停了码还没读到，每 400ms 重读活动窗口，
+     * 一轮最多 12 秒（新事件会重开一轮）。弹码在 HyperOS / Android 17 上一个事件都不发，
+     * 没有补扫就读不到码；每帧都会重新推进状态机，卡住的步骤也因此自动重试。
+     * 只在设置应用的窗口里动手，不碰其它应用。
+     */
+    private fun kickBurst() {
+        val g = ++burstGen
+        Thread {
+            var n = 0
+            while (n++ < 30) {
+                try {
+                    Thread.sleep(400)
+                } catch (t: Throwable) {
+                    return@Thread
+                }
+                if (g != burstGen) return@Thread
+                val svc = svcRef ?: return@Thread
+                if (busy || !armed(svc)) return@Thread
+                val root = try {
+                    svc.rootInActiveWindow
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                val pkg = try {
+                    root.packageName?.toString()
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                if (!pkg.contains("settings", true)) continue
+                try {
+                    if (process(svc, root)) return@Thread
+                } catch (t: Throwable) {
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /**
+     * "123 456"/"123456"/"配对码：123456" 都认（ShizukuX passwordRegex 同思路：文本里找 6 位数字）；
+     * 带 (?<!\d)(?!\d) 数字边界——端口（5 位）、IP、时间戳等长数字串内部的一 6 位不会误中；
+     * 含汉字/字母而不含 6 位数字的一律不算。
+     */
+    private val codeRegex = Regex("(?<!\\d)\\d{6}(?!\\d)")
+
     private fun codeOf(cs: CharSequence?): String? {
         if (cs.isNullOrEmpty()) return null
         val t = cs.toString().replace(" ", "").replace("\u00A0", "").replace("-", "")
-        if (t.length == 6 && t.all { it in '0'..'9' }) return t
-        return null
+        return codeRegex.find(t)?.value
     }
 
     private fun walk(n: AccessibilityNodeInfo?, out: ArrayList<CharSequence>, depth: Int) {
@@ -251,9 +361,9 @@ object Wheel {
         }
     }
 
-    // ---------- m7：节点匹配重写（设置页的行 = 文字子节点 + 可点击容器父行 + 兄弟开关） ----------
+    // ---------- 节点匹配（设置页的行 = 文字子节点 + 可点击容器父行） ----------
 
-    /** m7：树上有没有这些字（页识别 / 过头判断用） */
+    /** 树上有没有这些字（页识别用） */
     private fun hasText(n: AccessibilityNodeInfo?, keys: List<String>, depth: Int = 0): Boolean {
         if (n == null || depth > 22) return false
         val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
@@ -268,10 +378,9 @@ object Wheel {
     }
 
     /**
-     * m7：代点目标的行——先命中文字，再向上爬最近的可点击祖先（≤6 层）。
-     * m6 老 findClickable 要求「文字+可点击」同一节点：设置页文字在子 TextView、
-     * 点击容器在父行，真机上永远匹配不上（「找不到无线调试」根因）。
-     * 爬不到可点击的返回文字节点本身（performAction 不成也无妨，节流后事件会再来）。
+     * 代点目标的行——先命中文字，再向上爬最近的可点击祖先（≤6 层）。
+     * 设置页文字在子 TextView、点击容器在父行（m6「文字+可点击同节点」的假设真机永不成立）。
+     * 爬不到可点击的返回文字节点本身（performAction 不成也无妨，验证后帧会重试）。
      */
     private fun findRow(n: AccessibilityNodeInfo?, keys: List<String>, depth: Int = 0): AccessibilityNodeInfo? {
         if (n == null || depth > 22) return null
@@ -302,59 +411,51 @@ object Wheel {
     }
 
     /**
-     * m7：总开关——开关是行的「兄弟」不是「儿子」，m6 老实现只查自身/父级文字，
-     * HyperOS/原版设置页都匹配不上（真机「找不到无线调试」根因之二）。
-     * 现在：全树收集命中文字 → 3 层内爬出所在行（爬不到=标题命中，跳过）→
-     * 行子树浅搜（≤4 层）可勾选节点。浅搜防爬到大容器摸到别行的开关（误开 USB 调试之类）。
+     * m8：总开关——ShizukuX findWirelessSwitch 同款结构：全树收集 Switch 类节点
+     * （android.widget.Switch / SwitchCompat / ROM 变体一网打尽），从开关向上爬 ≤4 层，
+     * 行文字或开关自身 contentDescription 带「无线/Wireless」的优先；整页只有一个 Switch
+     * 时直接认（无线调试详情页独苗就是总开关）。m7 的「文字节点行子树浅搜」在 HyperOS
+     * 布局上不稳（开关在行容器外层），弃用。只在详情页调用，绝不误开开发者选项页的 USB 调试。
      */
-    private fun findSwitch(root: AccessibilityNodeInfo, keys: List<String>): AccessibilityNodeInfo? {
-        val hits = ArrayList<AccessibilityNodeInfo>()
-        collectText(root, keys, hits, 0)
-        for (h in hits) {
-            var row: AccessibilityNodeInfo? = h
+    private fun findSwitch(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val switches = ArrayList<AccessibilityNodeInfo>()
+        collectSwitch(root, switches, 0)
+        if (switches.isEmpty()) return null
+        for (sw in switches) {
+            var cur: AccessibilityNodeInfo? = sw
             var up = 0
-            while (row != null && up < 3 && !row.isClickable) {
-                row = try {
-                    row.parent
+            while (cur != null && up < 4) {
+                val txt = ((cur.text?.toString()) ?: "") + " " + ((cur.contentDescription?.toString()) ?: "")
+                if (txt.contains("无线", true) || txt.contains("Wireless", true)) return sw
+                cur = try {
+                    cur.parent
                 } catch (t: Throwable) {
                     null
                 }
                 up++
             }
-            if (row != null && row.isClickable) {
-                findCheckable(row, 0)?.let { return it }
-            }
         }
-        return null
+        return if (switches.size == 1) switches[0] else null
     }
 
-    /** 收集文字/contentDescription 命中的节点（findSwitch 用） */
-    private fun collectText(n: AccessibilityNodeInfo?, keys: List<String>, out: ArrayList<AccessibilityNodeInfo>, depth: Int) {
-        if (n == null || depth > 22 || out.size > 16) return
-        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
-        if (keys.any { txt.contains(it, true) }) out.add(n)
+    /** 收集 Switch 类节点（类名含 Switch 即认，大小写不敏感） */
+    private fun collectSwitch(n: AccessibilityNodeInfo?, out: ArrayList<AccessibilityNodeInfo>, depth: Int) {
+        if (n == null || depth > 22 || out.size > 12) return
+        val cls = try {
+            n.className?.toString() ?: ""
+        } catch (t: Throwable) {
+            ""
+        }
+        if (cls.contains("Switch", true)) out.add(n)
         for (i in 0 until n.childCount) {
             try {
-                collectText(n.getChild(i), keys, out, depth + 1)
+                collectSwitch(n.getChild(i), out, depth + 1)
             } catch (t: Throwable) {
             }
         }
     }
 
-    /** 行子树里浅搜可勾选节点（≤4 层） */
-    private fun findCheckable(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
-        if (n == null || depth > 4) return null
-        if (n.isCheckable) return n
-        for (i in 0 until n.childCount) {
-            try {
-                findCheckable(n.getChild(i), depth + 1)?.let { return it }
-            } catch (t: Throwable) {
-            }
-        }
-        return null
-    }
-
-    /** m6：找可滚动容器（开发者选项页 RecyclerView），供第 5 步滚动寻找 */
+    /** 找可滚动容器（开发者选项页 RecyclerView），仅供第 4 步兜底滚动 */
     private fun findScrollable(n: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
         if (n == null || depth > 25) return null
         if (n.isScrollable) return n

@@ -13,7 +13,7 @@
 | [luqijun9/AccessibilityManager](https://github.com/luqijun9/AccessibilityManager) 无障碍管理器 | `mirror/accessibility-manager` | 已镜像，451 commits |
 | [WuDi-ZhanShen/ShizukuRunner](https://github.com/WuDi-ZhanShen/ShizukuRunner) Shizuku 命令执行器 | `mirror/shizukurunner` | 已镜像，14 commits |
 | —（本仓增强版） | `shizukurunner-mod` | 上游之上 + m1 增强提交 |
-| —（本仓增强版） | `guanglab-mod` | 上游之上 + 光实验室 1.60-m1 增强提交 |
+| —（本仓增强版） | `guanglab-mod` | 上游之上 + 光实验室 1.60-m1 / 1.60-m2 两笔增强提交 |
 
 ## 二、ShizukuRunner v13-m1 · 六项增强（需求⑥，已交付）
 
@@ -50,6 +50,23 @@
 | ③ | 危险操作拦截/确认/提示；最近操作持久化 | Log 落盘 files/log.txt 启动读回（重启不丢）；详情页「冻结」补确认；确认文案均带恢复路径 |
 | ④ | ROM 不接受 AppOp 写入的处置提示 | ModHint.zh() 报告末尾人话提示（复用 ShizukuRunner m1 zhHint 模式） |
 | ⑤ | 无障碍缺陷用无障碍管理器补足 | acc_on 失败 → 引导框：已装则拉起 com.accessibilitymanager.pro，未装则引到项目页；**管理器本体加自动/手动刷新排下一轮** |
+
+## 四之二、光实验室 1.60-m2 · 原版 v1.60 功能补全 + 自动授权（已交付）
+
+**下载**：Releases → `v1.60-m2` → `GuangLab_1.60_m2.apk`（versionCode 10；与 m1 同钥 guangglm1，m1 可直接覆盖升级）
+**源码**：`guanglab-mod` 分支（e617810）。逐项细节见 [docs/光实验室-m2增强说明.md](docs/光实验室-m2增强说明.md)。
+
+**背景（重要）**：上游 Yukstarlight/guang-lab 的 git 仓库只有 v1.0.7 时代的旧源码，tag v1.60 指向的仍是旧代码——v1.13→v1.60 的全部功能代码**只存在于 Release APK 里，从未推送**。m1 拿旧源码做底，所以「应用预设/语言/配对三按钮/守护进程/动画」全部缺失。m2 用 jadx 反编译原版 v1.60 APK（GPL-3.0），把缺失功能逐类反向重建回源码树，并对齐原版 res/raw 三脚本（与原版逐字节一致）。
+
+| 项 | 内容 |
+| --- | --- |
+| 对齐 v1.13 | 设置页【应用预设 · 无障碍静默授权】整卡：映射可增可删，伪装监听服务（SelectToSpeak 伪装名），目标应用回前台即静默开其无障碍服务 |
+| 对齐 v1.23 | 语言三选（简/繁/英/跟随系统，运行时切换）；通道页【上通知栏填码 / 下通知栏 / 分屏配对】三按钮 + am_split 脚本 |
+| 对齐 v1.39/1.42 | 电脑 ADB 守护进程通道（DaemonMain + ShellDaemon + start.sh 生成）；应用页骨架屏；页面切换动画；首页⟳刷新；ADB 连接 15s→5s；server_state 换 pidof |
+| 对齐 v1.40 | 冻结入口先报系统真值（已启用/已停用）再选冻结/解冻 |
+| m2 新需求 ① | 【一键授权 · 新装应用自动化】单个/批次两勾选：打开本体或点「全部权限」卡片 → 对水位线之后新装的应用自动执行一键直写全量授权（与强停水位线独立） |
+| m2 新需求 ② | 字母索引「隔字母插 #」根治（首字母去重排序、# 垫底，任意排序都不插花）+ 字母/触区放大加底 |
+| m2 新需求 ③ | Shizuku binder 迟到重试两轮（1.5s/4s），探到活自动弹授权；通道页加换签名提示文案 |
 
 ## 五、待办路线（余项）
 

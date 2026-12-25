@@ -1,9 +1,13 @@
 package com.guang.lab
 
+import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.SeekBar
 import android.widget.Toast
 
 /**
@@ -142,53 +146,93 @@ object ModHint {
     }
 }
 
-// ---------- ② 字母数字索引（m2 修复 + 放大） ----------
+// ---------- ② 字母数字索引（m3：拼音首字母归组，不再有 #；大小拨块可调） ----------
 
 /**
- * 右侧字母索引条：只列当前数据里实际出现的首字母（去重、按 A-Z 排序、# 垫底），
- * 点字母直达该字母段的第一条。
- *
- * m2 修复：老实现按「相邻变化」切段——列表按最近安装排序时字母来回跳，
- * 就会出现「A # C # E」这种隔一个插一个 # 的怪象。
- * 新实现先收集全部首字母去重再排序，无论列表什么顺序都不会插花。
+ * 右侧字母索引条：只列当前数据里实际出现的首字母，点字母直达该字母段的第一条。
+ * m3 对齐原版：
+ *  · 彻底去掉「#」——汉字经 Py 查表取拼音首字母（「微」→W），取不到 A-Z 的（数字/符号开头）不进条；
+ *  · 字号由 Prefs.idxSize 驱动（7..30f），设置页拨块或长按索引条可调，拖动即时生效。
  */
-fun Context.indexStrip(sections: List<Pair<String, Int>>, list: ListView): LinearLayout {
+fun Context.indexStrip(
+    sections: List<Pair<String, Int>>,
+    list: ListView,
+    onAdjusted: (() -> Unit)? = null
+): LinearLayout {
     val col = box(true)
     col.gravity = Gravity.CENTER_VERTICAL
-    // m2：整条加个半透明底，更好按、更像滑块
     col.background = android.graphics.drawable.GradientDrawable().apply {
         cornerRadius = px(10f).toFloat()
         setColor(0x331A1A2E)
     }
     col.setPadding(px(2f), px(4f), px(2f), px(4f))
+    val fs = Prefs.idxSize(this)
+
+    // m3：长按（条或任意字母）→ 大小拨块，拖动即时生效
+    val longAdj = View.OnLongClickListener {
+        val sb = SeekBar(this)
+        sb.max = 23
+        sb.progress = Prefs.idxSize(this) - 7
+        sb.thumbTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        sb.progressTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        val cur = tv("当前 " + Prefs.idxSize(this) + "f", 12f, R.color.fg_1)
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                val v = (p + 7).coerceIn(7, 30)
+                Prefs.setIdxSize(this@indexStrip, v)
+                cur.text = "当前 " + v + "f"
+                onAdjusted?.invoke()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        val wrap = box(true)
+        wrap.setPadding(px(18f), px(10f), px(18f), px(4f))
+        wrap.addView(cur)
+        wrap.addView(sb)
+        AlertDialog.Builder(this, R.style.AppDialog)
+            .setTitle("索引字母大小")
+            .setView(wrap)
+            .setPositiveButton("好", null)
+            .show()
+        true
+    }
+
     for ((letter, pos) in sections) {
-        // m2：字母从 7.5f 放大到 11f，行距放宽，触区加宽
-        val t = tv(letter, 11f, R.color.accent_purple, bold = true)
+        val t = tv(letter, fs.toFloat(), R.color.accent_purple, bold = true)
         t.gravity = Gravity.CENTER
-        t.minWidth = px(18f)
-        t.setPadding(0, px(1.2f), 0, px(1.2f))
+        t.minWidth = px(fs * 1.5f)
+        t.setPadding(0, px(fs * 0.12f), 0, px(fs * 0.12f))
         t.isClickable = true
+        t.isLongClickable = true
         t.setOnClickListener { list.setSelection(pos) }
+        t.setOnLongClickListener(longAdj)
         col.addView(t)
     }
+    col.isLongClickable = true
+    col.setOnLongClickListener(longAdj)
     return col
 }
 
 /**
- * 由当前展示列表计算 (首字母 → 首个位置) 段表。
- * 规则：取首个字母或数字字符，A-Z 之外的（中文/数字开头归 #…数字也算 #）一律归 '#'；
- * 先按字母去重排序（A..Z 在前、# 最后），每字母映射到它在列表里的第一个位置。
+ * 由当前展示列表计算 (首字母 → 首个位置) 段表（m3：拼音首字母，A-Z 之外不进条）。
+ * 汉字经 Py 取拼音首字母，英文取首字母；数字/符号开头不列。字母按 A-Z 排序展示。
  */
 fun sectionsOf(list: List<AppEntry>): List<Pair<String, Int>> {
-    val pos = HashMap<String, Int>()
+    val first = LinkedHashMap<Char, Int>()
     for ((i, e) in list.withIndex()) {
-        val c = e.label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '#'
-        val key = if (c in 'A'..'Z') c.toString() else "#"
-        if (key !in pos) pos[key] = i
+        val c = e.label.trim().firstOrNull { it.isLetterOrDigit() }?.let { Py.initial(it) } ?: continue
+        if (c in 'A'..'Z' && c !in first) first[c] = i
     }
-    val letters = pos.keys.filter { it != "#" }.sorted()
-    val out = ArrayList<Pair<String, Int>>(letters.size + 1)
-    for (k in letters) out.add(k to pos.getValue(k))
-    if ("#" in pos) out.add("#" to pos.getValue("#"))
-    return out
+    return first.entries.sortedBy { it.key }.map { it.key.toString() to it.value }
+}
+
+/**
+ * m3：拼音感知的排序键——先按索引字母（A-Z 在前，进不了索引条的垫底），再按名称。
+ * 应用页 / 选应用弹窗共用，保证列表顺序与索引条切段一致。
+ */
+fun sortKeyOf(label: String): String {
+    val c = label.trim().firstOrNull { it.isLetterOrDigit() }?.let { Py.initial(it) } ?: 0.toChar()
+    val head = if (c in 'A'..'Z') c.lowercaseChar() else '~'
+    return head.toString() + ' ' + label.lowercase()
 }

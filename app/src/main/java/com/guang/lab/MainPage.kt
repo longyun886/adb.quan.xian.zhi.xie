@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -126,9 +127,6 @@ class MainActivity : Activity() {
         }
 
         select(0)
-        if (!Prefs.greeted(this)) {
-            main.postDelayed({ firstLaunchFlow() }, 500)
-        }
         runBg {
             val st0 = Priv.status(this)
             android.util.Log.i("GuangLab", "boot ch=" + st0.shizukuAlive + "/" + st0.shizukuPerm + " ver=" + st0.shizukuVer + " adb=" + st0.adbConnected + " root=" + st0.root + " privapp=" + Priv.privappReady(this))
@@ -309,15 +307,18 @@ class MainActivity : Activity() {
 
     private fun refreshChip() {
         val st = Priv.status(this)
+        // m3 对齐原版：Shizuku 已授权 → 绿「Shizuku」；只有无线 ADB / 守护进程 / Root → 绿（通道名）；
+        // Shizuku 在跑但没授权 → 红「未激活」（点右上角徽章去通道页请求授权）；啥都没有 → 红「无通道」
         val label = when {
             st.shizukuPerm -> "Shizuku"
-            st.adbConnected -> "无线 ADB"
+            Adb.connected -> "无线 ADB"
+            ShellDaemon.cached() -> "守护进程"
             st.root -> "Root"
-            st.shizukuAlive -> "待授权"
+            st.shizukuAlive -> "未激活"
             else -> "无通道"
         }
         chip.text = label
-        chip.setTextColor(col(if (label == "无通道") R.color.err_red else R.color.ok_green))
+        chip.setTextColor(col(if (label == "未激活" || label == "无通道") R.color.err_red else R.color.ok_green))
     }
 
     // ---------- 首页 ----------
@@ -712,7 +713,7 @@ class MainActivity : Activity() {
         val lv = listRef ?: return
         holder.removeAllViews()
         val secs = ad.sections()
-        if (secs.size >= 4) holder.addView(indexStrip(secs, lv))
+        if (secs.size >= 4) holder.addView(indexStrip(secs, lv) { rebuildStrip() })
     }
 
     private inner class AppAdapter : BaseAdapter() {
@@ -966,11 +967,6 @@ class MainActivity : Activity() {
                 if (st.root) "su 可用" else "未检测到 su（不影响 Shizuku / ADB 通道）",
                 11.5f, if (st.root) R.color.ok_green else R.color.fg_2
             ).apply { setPadding(0, px(6f), 0, 0) }
-        )
-        c3.addView(
-            DocDialog.row(this, "访问我们的其他产品：nekotype.top") {
-                openUrl("https://nekotype.top")
-            }
         )
         root.add(c3, 12f)
 
@@ -1233,6 +1229,38 @@ class MainActivity : Activity() {
         )
         root.add(cLang, 12f)
 
+        // m3：字母索引大小拨块（不用一遍遍提需求改字号，自己滑到多大算多大）
+        val cIdx = card()
+        cIdx.addView(tv("字母索引 · 大小拨块", 15f, R.color.fg_0, true))
+        cIdx.addView(
+            tv(
+                "应用列表右侧的索引字母：汉字按拼音首字母归组（与原版一致，不再有 #）。拖动滑块调字号（7–30f），选应用弹窗同步生效；也可以直接长按索引条调整。",
+                11f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, px(6f)) }
+        )
+        val pvIdx = tv("A B C W X", Prefs.idxSize(this).toFloat(), R.color.accent_purple, bold = true)
+        pvIdx.setPadding(0, px(4f), 0, px(4f))
+        cIdx.addView(pvIdx)
+        val sbIdx = SeekBar(this)
+        sbIdx.max = 23
+        sbIdx.progress = Prefs.idxSize(this) - 7
+        sbIdx.thumbTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        sbIdx.progressTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        cIdx.addView(sbIdx)
+        val sbVal = tv("当前 " + Prefs.idxSize(this) + "f", 10.5f, R.color.fg_2)
+        cIdx.addView(sbVal)
+        sbIdx.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                val v = (p + 7).coerceIn(7, 30)
+                Prefs.setIdxSize(this@MainActivity, v)
+                pvIdx.textSize = v.toFloat()
+                sbVal.text = "当前 " + v + "f"
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        root.add(cIdx, 12f)
+
         // v1.13：应用预设 · 无障碍静默授权
         val cA11y = card()
         cA11y.addView(tv("应用预设 · 无障碍静默授权", 15f, R.color.fg_0, true))
@@ -1359,17 +1387,12 @@ class MainActivity : Activity() {
                     "Guang Lab $verName\nEvery action is written through shell — no settings pages, no simulated taps.\nChannels: Shizuku (newProcess) / wireless ADB / PC ADB daemon / Root.\nSignature-level permissions cannot be granted even by shell; failures are expected."
                 else
                     "光 · 实验室 $verName（增强版）\n" +
-                            "新装应用自动强停/自动授权 · 列表自动刷新/最新置顶/字母索引/搜索历史 · 记录持久化 · 应用预设·无障碍静默授权 · 语言三选 · 电脑 ADB 守护进程 · ROM 拒写中文提示\n" +
+                            "新装应用自动强停/自动授权 · 列表自动刷新/最新置顶/拼音索引(长按可调大小)/搜索历史 · 应用预设·无障碍静默授权 · 语言三选 · 电脑 ADB 守护进程 · ROM 拒写中文提示\n" +
                             "所有操作都通过 shell 写系统，不弹设置页、不模拟点击。\n" +
                             "通道：Shizuku（newProcess 直写）/ 无线调试 ADB / 电脑 ADB 守护进程 / Root。\n" +
                             "签名级权限 shell 也无权授予，失败属正常。",
                 11.5f, R.color.fg_1
             ).apply { setPadding(0, px(6f), 0, 0) }
-        )
-        c3.addView(
-            DocDialog.row(this, "访问我们的其他产品：nekotype.top") {
-                openUrl("https://nekotype.top")
-            }
         )
         root.add(c3, 12f)
 
@@ -1385,7 +1408,7 @@ class MainActivity : Activity() {
         return sc
     }
 
-    // ---------- 首次进入：免责声明（等 5 秒）→ 其他产品 ----------
+    // ---------- 外链 ----------
 
     private fun openUrl(u: String) {
         try {
@@ -1395,66 +1418,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun firstLaunchFlow() {
-        if (isFinishing || Prefs.greeted(this)) return
-
-        val body = TextView(this)
-        body.text = LegalDocs.disclaimer()
-        body.textSize = 12.5f
-        body.setTextColor(col(R.color.fg_0))
-        body.setLineSpacing(0f, 1.35f)
-        body.setTextIsSelectable(true)
-
-        val boxv = LinearLayout(this)
-        boxv.orientation = LinearLayout.VERTICAL
-        boxv.setPadding(px(22f), px(2f), px(22f), px(6f))
-        boxv.addView(body)
-        val sc = ScrollView(this)
-        sc.addView(boxv, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-
-        val d = DocDialog.builder(this)
-            .setTitle("免责声明")
-            .setView(sc)
-            .setPositiveButton("知道了", null)
-            .create()
-        d.setCancelable(false)
-        d.setOnShowListener {
-            val b = d.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
-            b.isEnabled = false
-            var left = 5
-            b.text = "知道了（" + left + "s）"
-            val tick = object : Runnable {
-                override fun run() {
-                    left--
-                    if (left > 0) {
-                        b.text = "知道了（" + left + "s）"
-                        main.postDelayed(this, 1000)
-                    } else {
-                        b.text = "知道了"
-                        b.isEnabled = true
-                        d.setCancelable(true)
-                    }
-                }
-            }
-            main.postDelayed(tick, 1000)
-            b.setOnClickListener { d.dismiss() }
-        }
-        d.setOnDismissListener {
-            Prefs.setGreeted(this, true)
-            main.postDelayed({ promoDialog() }, 300)
-        }
-        d.show()
-    }
-
-    private fun promoDialog() {
-        if (isFinishing) return
-        android.app.AlertDialog.Builder(this, R.style.AppDialog)
-            .setTitle("另一个作品")
-            .setMessage("您可以试试我们的其他产品，也非常好用哦！\n\nnekotype.top")
-            .setPositiveButton("去看看") { _, _ -> openUrl("https://nekotype.top") }
-            .setNegativeButton("知道了", null)
-            .show()
-    }
     // ---------- 动作 ----------
 
     private fun runBg(block: () -> Unit) {

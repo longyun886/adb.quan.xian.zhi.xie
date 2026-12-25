@@ -279,7 +279,7 @@ class PickAdapter(private val ctx: Context, private var all: List<AppEntry>) : B
         shown.clear()
         shown.addAll(
             if (recentFirst) base.sortedByDescending { it.firstInstallTime }
-            else base.sortedBy { it.label.lowercase() }
+            else base.sortedBy { sortKeyOf(it.label) }   // m3：拼音感知排序
         )
         notifyDataSetChanged()
     }
@@ -438,7 +438,7 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
     fun rebuildStrip() {
         stripHolder.removeAllViews()
         val secs = adapter.sections()
-        if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list))
+        if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list) { rebuildStrip() })
     }
 
     val dlg = AlertDialog.Builder(this).setTitle(Lang.t(this, title)).setView(root).setNegativeButton("取消", null).create()

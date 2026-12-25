@@ -92,7 +92,7 @@ object Repo {
             }
         } catch (t: Throwable) {
         }
-        apps = list.sortedBy { it.label.lowercase() }
+        apps = list.sortedBy { sortKeyOf(it.label) }   // m3：拼音感知排序，与索引条一致
         loaded = true
         loadedAt = System.currentTimeMillis()   // m1②：记录快照时刻，供卡片打开时判断要不要自动刷新
         loading = false
@@ -245,10 +245,6 @@ object Prefs {
     fun confirm(ctx: Context): Boolean = sp(ctx).getBoolean("confirm", true)
     fun setConfirm(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("confirm", v).apply()
 
-    /** 首次进入：免责声明 + 其他产品提示只弹一次 */
-    fun greeted(ctx: Context): Boolean = sp(ctx).getBoolean("greeted", false)
-    fun setGreeted(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("greeted", v).apply()
-
     // ---------- v1.60：应用预设 · 无障碍静默授权 ----------
 
     /** 包名 → 无障碍服务类名 的映射（“;”分隔的 k=v 串） */
@@ -272,6 +268,10 @@ object Prefs {
     /** 语言：0=跟随系统 1=简体 2=繁體 3=English */
     fun lang(ctx: Context): Int = sp(ctx).getInt("lang", 0)
     fun setLang(ctx: Context, v: Int) = sp(ctx).edit().putInt("lang", v).apply()
+
+    /** m3：字母索引字号（sp，7..30；设置页拨块 / 索引条长按可调） */
+    fun idxSize(ctx: Context): Int = sp(ctx).getInt("idxsize", 11)
+    fun setIdxSize(ctx: Context, v: Int) = sp(ctx).edit().putInt("idxsize", v.coerceIn(7, 30)).apply()
 
     // ---------- m1：新键 ----------
 

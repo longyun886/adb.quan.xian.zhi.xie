@@ -12,6 +12,10 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- m3 根因修复（对齐原版）：缺这条，Shizuku 服务端不认本包，
+         checkSelfPermission() 永远 DENIED、requestPermission() 弹不出授权框 → 徽章常年红 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
     <!-- 第三方库（libadb/bouncycastle）合并进来的权限与本工具无关，剔掉免得吓人 -->
     <uses-permission
         android:name="android.permission.READ_PHONE_STATE"
@@ -63,6 +67,7 @@
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
             tools:ignore="ExportedContentProvider" />
 
         <!-- v1.13 应用预设 · 无障碍静默授权：前台监听服务（伪装名，只看包名变化） -->

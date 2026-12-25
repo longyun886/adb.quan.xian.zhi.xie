@@ -93,6 +93,7 @@ class PairReceiver : android.content.BroadcastReceiver() {
             Log.add("ADB 配对结果：$msg")
             if (Adb.connected) {
                 PairNotify.show(app, "配对成功", "已连接 adbd，通道可用（通知将自动消失）")
+                SelfPreset.run(app)   // m9：配对成功 → 本体自预设
                 Thread.sleep(1200)
                 PairNotify.cancel(app)
             } else {

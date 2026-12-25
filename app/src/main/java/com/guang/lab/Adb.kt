@@ -71,7 +71,20 @@ object Adb {
         return try {
             loadKeys(ctx)
             val m = newMgr()
-            val ok = m.autoConnect(ctx, 5_000)   // v1.39：连接探测从 15s 收到 5s（0x3a98→0x1388 对齐上游）
+            // m9：先读系统属性 service.adb.tls.port 直连（ShizukuX「激活提速」同款）——
+            // 无线调试开着时它就是当下连接端口；mDNS 可能给旧端口（无线调试每次重开都换）
+            // 或慢得离谱。直连失败再回落 mDNS。
+            var ok = false
+            val tp = tlsPort()
+            if (tp in 1..65535) {
+                state = "正在直连无线调试（端口 $tp）…"
+                ok = runCatching { m.connect("127.0.0.1", tp) }.getOrDefault(false)
+                if (ok) lastPort = tp
+            }
+            if (!ok) {
+                state = "正在 mDNS 找连接端口…"
+                ok = m.autoConnect(ctx, 5_000)   // v1.39：连接探测从 15s 收到 5s（0x3a98→0x1388 对齐上游）
+            }
             if (ok) {
                 mgr = m
                 connected = true
@@ -98,10 +111,14 @@ object Adb {
 
     /**
      * 用 6 位配对码配对，成功后立刻连接。
-     * 配对端口是随机端口，靠 mDNS（_adb-tls-pairing._tcp）现发现。
+     *
+     * m9：portHint > 0 时优先直连该端口（从配对弹窗里读到的端口，ShizukuX 同款）。
+     * 根因：无线调试每次重开端口都会变，mDNS 常把旧端口交出来——连错端点后
+     * 库里的配对帧解析直接 BufferOverflowException（m5 真机报的“无线 ADB：BufferOverflowException”）。
+     * 弹窗端口没读到的/没成，再回落 mDNS（_adb-tls-pairing._tcp）现发现。
      */
     @Synchronized
-    fun pair(ctx: Context, code: String): String {
+    fun pair(ctx: Context, code: String, portHint: Int = 0): String {
         if (!supported()) {
             state = "需要 Android 11+"
             return state
@@ -113,27 +130,46 @@ object Adb {
         HiddenApi.unseal()   // m5：libadb 配对内部反射 exportKeyingMaterial，不解封必抛 NoSuchMethodException
         return try {
             loadKeys(ctx)
-            state = "正在找配对端口…"
-            val port = discover(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, 9000)
-            if (port <= 0) {
-                state = "没发现配对服务，先打开「无线调试」"
-                return state
+            var paired = false
+            var usedPort = 0
+            if (portHint in 1..65535) {
+                state = "正在配对（弹窗端口 $portHint）…"
+                val m0 = newMgr()
+                paired = runCatching { m0.pair("127.0.0.1", portHint, code) }.getOrDefault(false)
+                if (paired) usedPort = portHint
             }
-            state = "正在配对（端口 $port）…"
-            val m = newMgr()
-            val paired = m.pair(port, code)
+            if (!paired) {
+                state =
+                    if (portHint in 1..65535) "弹窗端口没成，正在 mDNS 重新找配对端口…"
+                    else "正在找配对端口…"
+                val port = discover(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, 9000)
+                if (port <= 0) {
+                    state = "没发现配对服务，先打开「无线调试」"
+                    return state
+                }
+                state = "正在配对（端口 $port）…"
+                val m = newMgr()
+                paired = m.pair(port, code)
+                if (paired) usedPort = port
+            }
             if (!paired) {
                 state = "配对失败：码错或已过期，关掉无线调试再开一次"
                 return state
             }
+            lastPort = usedPort
             state = "配对成功，正在连接…"
             // 配对把我们的公钥写进了 adbd 的信任列表，后续用新连接即可
             return connect(ctx)
         } catch (t: Throwable) {
             connected = false
-            // m5：NoSuchMethodException = 隐藏 API 解封未生效（Conscrypt 黑名单域），给人话提示
-            val hint = if (t is NoSuchMethodException || (t.message ?: "").contains("NoSuchMethod"))
-                "（隐藏接口被 ROM 拦：重启应用再试一次；仍失败请回报机型）" else ""
+            val hint = when {
+                // m9：BufferOverflowException = 连到了非配对端点（mDNS 旧端口），给人话 + 对策
+                isBufferOverflow(t) ->
+                    "——连到的端口不是配对端口（端口已变/mDNS 给了旧端口）：把无线调试关掉再开一次，重新弹码后重点一次轮椅模式即可"
+                t is NoSuchMethodException || (t.message ?: "").contains("NoSuchMethod") ->
+                    "（隐藏接口被 ROM 拦：重启应用再试一次；仍失败请回报机型）"
+                else -> ""
+            }
             state = "配对异常：" + (t.message ?: t.javaClass.simpleName) + hint
             lastError = t.toString()
             state
@@ -203,6 +239,27 @@ object Adb {
     }
 
     // ---------- 内部 ----------
+
+    /** m9：无线调试的 TLS 连接端口（开着时系统属性里就有；读不到返回 -1）。
+     *  SystemProperties 是隐藏 API，HiddenApiBypass 已解封，直接反射读。 */
+    private fun tlsPort(): Int = try {
+        val sp = Class.forName("android.os.SystemProperties")
+        val v = sp.getMethod("get", String::class.java).invoke(null, "service.adb.tls.port") as? String
+        v?.trim()?.toIntOrNull() ?: -1
+    } catch (t: Throwable) {
+        -1
+    }
+
+    /** m9：BufferOverflowException 可能被库包了一层——沿因链找 */
+    private fun isBufferOverflow(t: Throwable?): Boolean {
+        var c: Throwable? = t
+        var n = 0
+        while (c != null && n++ < 5) {
+            if (c is java.nio.BufferOverflowException) return true
+            c = c.cause
+        }
+        return false
+    }
 
     private fun newMgr(): Mgr {
         val m = Mgr(privKey!!, cert!!, "guang-lab")

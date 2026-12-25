@@ -3,6 +3,7 @@ package com.guang.lab
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -82,9 +83,11 @@ object A11yTools {
  * 通用，HyperOS 实测可用）。无障碍只做三件事：
  *   · 点行 / 保开关 / 点「使用配对码配对设备」——一次性点击标志，点过不重点，
  *     事后验证失败才自动作废标志重试（ShizukuX one-shot + verification 同款）；
- *   · 读弹窗里的 6 位码——弹码可能一个无障碍事件都不发（HyperOS / Android 17 同款坑），
+ *   · 读弹窗里的 6 位码与配对端口——弹码可能一个无障碍事件都不发（HyperOS / Android 17 同款坑），
  *     所以事件停了码还没读到，就每 400ms 持续补扫活动窗口（ShizukuX readAgain 同款）；
- *   · 配对端口不读屏、不怕「页面连接端口」串门——Adb.pair 本来就走 mDNS 现发现。
+ *     m9 起配对端口也从弹窗里读（码后那对 IP:端口优先）——无线调试每次重开端口都变，
+ *     mDNS 会把旧端口交出来，连错端点就是 BufferOverflowException（ShizukuX 候选择优同款）；
+ *   · 配对成功 → 自动返回光实验室（m9，ShizukuX 同款拉回主页）+ 本体自预设（SelfPreset）。
  *
  * 第一击：点「🦼 轮椅模式」——武装 120 秒，自动跳开发者选项（设置自己滚到无线调试行）；
  * 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配。
@@ -174,20 +177,49 @@ object Wheel {
     /** 处理一帧设置窗口树；返回 true = 已读到码、配对流程已接管 */
     @Synchronized
     private fun process(svc: AccessibilityService, root: AccessibilityNodeInfo): Boolean {
-        // 1) 配对码弹窗：全树收文本，找「去掉空格后恰 6 位数字」的那个节点
+        // 1) 配对码弹窗：全树收文本，找「去掉空格后恰 6 位数字」的那个节点；
+        //    同时收集弹窗里的 IP:端口候选，按 ShizukuX 择优规则送进 Adb.pair 直连（不再依赖 mDNS）
         val texts = ArrayList<CharSequence>()
         walk(root, texts, 0)
-        for (t in texts) {
-            val code = codeOf(t) ?: continue
+        var code: String? = null
+        var codeIdx = -1
+        val portCands = ArrayList<Pair<Int, Int>>()   // (端口, 文本序)
+        for ((i, t) in texts.withIndex()) {
+            if (code == null) {
+                val c = codeOf(t)
+                if (c != null) {
+                    code = c
+                    codeIdx = i
+                }
+            }
+            for (m in ipPortRegex.findAll(t)) {
+                val p = m.groupValues[1].toIntOrNull() ?: continue
+                if (p in 1..65535) portCands.add(p to i)
+            }
+        }
+        if (code != null) {
+            var portHint = 0
+            if (portCands.isNotEmpty()) {
+                portHint = (portCands.firstOrNull { it.second > codeIdx } ?: portCands.last()).first
+            }
             busy = true
             disarm(svc)
-            Log.add("轮椅模式：读到配对码，自动配对中…")
+            Log.add("轮椅模式：读到配对码" + (if (portHint > 0) "（弹窗端口 $portHint）" else "") + "，自动配对中…")
             val ctx = svc.applicationContext
+            val pairCode = code!!
             Thread {
-                val msg = Adb.pair(ctx, code)
+                val msg = Adb.pair(ctx, pairCode, portHint)
                 Log.add("轮椅配对：$msg")
                 if (Adb.connected) {
                     PairNotify.show(ctx, "配对成功", "两击完成 · 已连接 adbd（无线 ADB 通道可用）")
+                    SelfPreset.run(ctx)   // m9：本体自预设——通道活了顺手把自己的权限配齐
+                    // m9：配对成功自动返回光实验室（ShizukuX 同款：拉回主页）
+                    try {
+                        val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                        i?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        if (i != null) ctx.startActivity(i)
+                    } catch (t: Throwable) {
+                    }
                 } else {
                     PairNotify.show(ctx, "配对失败", msg)
                 }
@@ -338,6 +370,14 @@ object Wheel {
      * 含汉字/字母而不含 6 位数字的一律不算。
      */
     private val codeRegex = Regex("(?<!\\d)\\d{6}(?!\\d)")
+
+    /**
+     * m9：弹窗里的 IP:端口候选（ShizukuX ipPortRegex 同思路）；
+     * 择优规则也同款——HyperOS 弹窗与页面共用一个窗口，树里有两对 IP:端口
+     * （页面自己的连接地址 + 弹窗的配对地址），优先取「6 位码之后出现的那对」
+     * （弹窗把地址印在码下方），平手取最后一对（弹窗后渲染）。
+     */
+    private val ipPortRegex = Regex("(?:\\d{1,3}\\.){3}\\d{1,3}:(\\d{2,5})")
 
     private fun codeOf(cs: CharSequence?): String? {
         if (cs.isNullOrEmpty()) return null

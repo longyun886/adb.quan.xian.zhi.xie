@@ -176,6 +176,47 @@ object ModAuto {
     }
 }
 
+/**
+ * m9 · 本体自预设：无论哪条通道活了，把自己的权限一次配齐。
+ *
+ * 用户裁定：无论哪条方案，光实验室自身本体也要拿到全部相应权限。
+ * 实现 = 把「一键授权」脚本跑给自己（Ops.grantScript 对任意包都成立，自己也不例外）：
+ * 运行时权限（含 WRITE_SECURE_SETTINGS / READ_LOGS / DUMP 等 shell 可授的高价值权限，
+ * m9 起已进 manifest，Repo.describe(self) 才会带出来）+ AppOps 全量 +
+ * 自己的无障碍监听（Shizuku↔无障碍回环的正手）+ 电池白名单。
+ *
+ * 幂等（pm grant/appops/settings put 全是覆盖写），成功一次后本进程不再跑；
+ * 触发点：配对成功（轮椅/手动/通知栏）、Shizuku 授权成功、首页探活发现通道可用。
+ */
+object SelfPreset {
+    private val done = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var running = false
+
+    /** 通道活了就调；失败留待下次触发重试（不设失败次数上限，反正幂等） */
+    fun run(ctx: Context) {
+        if (done.get() || running) return
+        val app = ctx.applicationContext
+        running = true
+        Thread {
+            try {
+                if (done.get()) return@Thread
+                val t = Repo.describe(app, app.packageName) ?: return@Thread
+                val script = Ops.grantScript(app, t, false) ?: return@Thread
+                val r = Priv.exec(app, script, 90_000)
+                if (r.ok) {
+                    done.set(true)
+                    Log.add("本体自预设：已配齐（" + r.chan.title + " 通道）——权限/AppOps/无障碍监听/电池白名单")
+                } else {
+                    Log.add("本体自预设：本次未成（" + (Priv.lastError ?: "通道不可用") + "），下次通道可用时自动重试")
+                }
+            } catch (t: Throwable) {
+            } finally {
+                running = false
+            }
+        }.apply { isDaemon = true }.start()
+    }
+}
+
 /** ④：把 shell 报错特征翻成人话（模式与 ShizukuRunner m1 CmdUtil.zhHint 一致） */
 object ModHint {
     fun zh(out: String): String? {

@@ -106,6 +106,16 @@ bash test/run.sh
 
 ### 模组版 m 系列（guanglab-mod 分支）
 
+#### 1.60-m9
+
+- **配对后自动返回光实验室**（用户需求：把 ShizukuX 里剩下手动的事也自动化）：轮椅模式配对成功 → 自动跳回本应用主页（ShizukuX 同款 `getLaunchIntentForPackage + NEW_TASK|CLEAR_TOP`），通知照发、记录页留痕
+- **配对端口从弹窗里直读，根治 BufferOverflowException**（m5 真机报「无线 ADB：BufferOverflowException」根因）：无线调试每次重开端口都会变，mDNS 常把旧端口交出来——连错端点后库里的配对帧解析直接 `BufferOverflowException`。三层对策：
+  - **轮椅读码同时读端口**（ShizukuX 候选择优同款）：全树收集 IP:端口候选，HyperOS 弹窗与页面共用窗口（树里两对 IP:端口），优先取「6 位码之后出现的那对」（弹窗把地址印在码下方），平手取最后一对；`Adb.pair(code, portHint)` 先直连弹窗端口，没成再回落 mDNS
+  - **连接走系统属性直连**（ShizukuX「激活提速 2 分钟→9 秒」同款）：`connect()` 先反射读 `service.adb.tls.port`（无线调试开着时就是当下连接端口）直连，读不到/没成再回落 mDNS autoConnect
+  - **BufferOverflowException 人话提示**：异常沿因链识别（库可能包一层），提示「端口已变/mDNS 给了旧端口——关掉无线调试再开一次、重点一次轮椅模式」
+- **本体自预设**（用户裁定：无论哪条通道，光实验室自身也要拿到全部相应权限）：通道活了就把「一键授权」脚本跑给自己——manifest 补齐 shell 可授的高价值权限（`WRITE_SECURE_SETTINGS`/`READ_LOGS`/`DUMP`/`PACKAGE_USAGE_STATS`/`CHANGE_CONFIGURATION`/`BATTERY_STATS`/`SET_ANIMATION_SCALE`/`READ_PRECISE_PHONE_STATE`），`Repo.describe(self)` 带出来后一次配齐：运行时权限 + AppOps 全量 + 自己的无障碍监听（Shizuku↔无障碍回环的正手）+ 电池白名单 + Shizuku API_V23。幂等（每进程成功一次即止），触发点：配对成功（轮椅/手动/通知栏）、Shizuku 授权成功、首页探活发现通道可用
+- mDNS 组播权限补声明（`CHANGE_WIFI_MULTICAST_STATE`，ShizukuX 同款）——缺了部分 ROM 会剪掉组播应答
+
 #### 1.60-m8
 
 - **轮椅模式按 ShizukuX 架构重做**（真机反馈：m7 后「轮椅模式还是不正常」——找不到无线调试 / 滚到已配对列表依旧）。深挖 ShizukuX 源码（`AdbPairingAccessibilityService` + `SettingsPage`）后的核心结论：**它从头到尾不滚一行屏**。真根因与对策：

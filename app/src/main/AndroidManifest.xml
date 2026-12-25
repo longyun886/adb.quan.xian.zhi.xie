@@ -23,6 +23,22 @@
          checkSelfPermission() 永远 DENIED、requestPermission() 弹不出授权框 → 徽章常年红 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
+    <!-- m9 本体自预设：shell 可直授的高价值权限（Core.kt 的 SPECIAL 集）——
+         声明了 pm grant 才写得上；不声明则 Repo.describe(self) 会把它们全滤掉，
+         “一键授权脚本跑给自己”就只剩一条通知权限。 -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.READ_LOGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_CONFIGURATION" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.BATTERY_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SET_ANIMATION_SCALE" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.READ_PRECISE_PHONE_STATE" tools:ignore="ProtectedPermissions" />
+
+    <!-- m9：mDNS 发现配对/连接端口需要组播（ShizukuX 同款声明）——
+         缺这条部分 ROM 会剪掉组播应答，端口发现变慢/拿旧值 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
     <!-- 第三方库（libadb/bouncycastle）合并进来的权限与本工具无关，剔掉免得吓人 -->
     <uses-permission
         android:name="android.permission.READ_PHONE_STATE"

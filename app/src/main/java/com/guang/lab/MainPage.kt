@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         if (code == REQ_SHIZUKU) {
             refreshChip()
             toast(if (res == 0) "Shizuku 已授权" else "Shizuku 拒绝授权")
+            if (res == 0) SelfPreset.run(this)   // m9：通道活了 → 本体自预设（把权限配给自己）
         }
     }
     private val liveListener = Shizuku.OnBinderReceivedListener { main.post { refreshChip() } }
@@ -153,6 +154,7 @@ class MainActivity : Activity() {
             android.util.Log.i("GuangLab", "boot ch=" + st0.shizukuAlive + "/" + st0.shizukuPerm + " ver=" + st0.shizukuVer + " adb=" + st0.adbConnected + " root=" + st0.root + " privapp=" + Priv.privappReady(this))
             val ping = Priv.exec(this, "id; echo MARK_$?", 15_000)
             android.util.Log.i("GuangLab", "probe ok=" + ping.ok + " chan=" + ping.chan.title + " out=" + ping.out.trim().take(160))
+            if (ping.ok) SelfPreset.run(this)   // m9：探到通道 → 本体自预设（幂等，每进程一次）
             Repo.load(this)
             // m1①：打开本体时自动获取最新安装的APP自动执行（按「单个/批次」两个勾选，需求①）
             try {
@@ -696,7 +698,9 @@ class MainActivity : Activity() {
                         "【🦼 轮椅模式（无线调试配对）】\n" +
                         "· 第一击：武装 120 秒，自动打开开发者选项——设置自己滚到「无线调试」行并高亮，无障碍代点进去；开关没开替你开、代点「使用配对码配对设备」，弹码后自动读码自动配对（弹窗不发事件时每 0.4 秒补扫，不靠滚屏）\n" +
                         "· 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配；配对码也会出现在系统通知里\n" +
+                        "· m9：配对端口直接从弹窗里读（码下方那对 IP:端口），不再依赖 mDNS 找端口——旧端口正是配对报 BufferOverflowException 的根源\n" +
                         "· 每步点完自动验证，失败自动重试（有限次）；全程不发一屏滚动，不会再滑进已配对列表\n" +
+                        "· 配对成功自动返回本应用，并顺手把本应用的权限一次配齐（本体自预设：通知/悬浮窗/无障碍监听/电池白名单等）\n" +
                         "· 无障碍监听没开时会先引导开启，之后由通道/保活自动维持\n\n" +
                         "【设置页】应用预设（新装应用自动强停/授权，可单个/批次）· 索引字号滑块 · 保活开关"
             )
@@ -931,7 +935,7 @@ class MainActivity : Activity() {
         c2.addView(rWheel)
         c2.addView(
             tv(
-                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动打开开发者选项并定位到「无线调试」（设置自己滚过去；开关没开由无障碍代开、代点「使用配对码配对设备」）。第二击是备用：万一自动链卡住，你手动点「使用配对码配对设备」，码照样自动读、自动配。无障碍监听没开时会先引导开启。",
+                "轮椅模式：无障碍读屏自动配对。第一击这里——自动打开开发者选项并定位到「无线调试」（设置自己滚过去）；开关没开由无障碍代开、代点「使用配对码配对设备」；配对码与配对端口都从弹窗里直接读（不再依赖 mDNS 找端口——旧端口正是配对报 BufferOverflowException 的根源）；配对成功自动返回本应用，并把本应用自己的权限一次配齐（本体自预设）。第二击是备用：万一自动链卡住，你手动点「使用配对码配对设备」，码照样自动读、自动配。无障碍监听没开时会先引导开启。",
                 10.5f, R.color.fg_2
             ).apply { setPadding(0, px(5f), 0, 0) }
         )
@@ -977,6 +981,7 @@ class MainActivity : Activity() {
                     main.post {
                         if (Adb.connected) {
                             PairNotify.cancel(this)
+                            SelfPreset.run(this)   // m9：配对成功 → 本体自预设
                         } else {
                             PairNotify.show(this, "配对失败", msg)
                         }
@@ -1171,7 +1176,7 @@ class MainActivity : Activity() {
 
     private fun wheelArm() {
         Wheel.arm(this)
-        toast("轮椅模式已武装（120 秒）：自动打开开发者选项并定位到「无线调试」（设置自己滚过去并高亮），开关没开替你开，配对码一出现即自动配对")
+        toast("轮椅模式已武装（120 秒）：自动打开开发者选项并定位到「无线调试」，开关没开替你开、代点「使用配对码配对设备」，码与端口从弹窗里读，配对成功自动返回光实验室")
         if (!jumpWirelessDebugging()) {
             toast("打不开开发者选项，请手动前往：设置 → 系统 → 开发者选项 → 无线调试")
         }

@@ -70,7 +70,7 @@ object Adb {
         return try {
             loadKeys(ctx)
             val m = newMgr()
-            val ok = m.autoConnect(ctx, 15_000)
+            val ok = m.autoConnect(ctx, 5_000)   // v1.39：连接探测从 15s 收到 5s（0x3a98→0x1388 对齐上游）
             if (ok) {
                 mgr = m
                 connected = true

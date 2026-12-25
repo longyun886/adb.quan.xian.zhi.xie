@@ -7,4 +7,5 @@
     <string name="nav_debug">通道</string>
     <string name="nav_log">记录</string>
     <string name="nav_settings">设置</string>
+    <string name="a11y_watch_desc">应用预设：打开指定应用时自动开启它的无障碍服务</string>
 </resources>

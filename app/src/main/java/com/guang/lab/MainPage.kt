@@ -29,6 +29,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.ProgressBar
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
@@ -64,6 +65,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.init(this)   // m1③：记录持久化——拉后台/重启不丢（需求③）
+        Lang.init(this)   // v1.23：语言（简/繁/英/跟随系统）
 
         val root = box(true)
         root.setBackgroundColor(Color.TRANSPARENT)   // 用主题的 bg_app 渐变
@@ -74,6 +76,28 @@ class MainActivity : Activity() {
         titles.addView(tv(getString(R.string.app_name), 21f, R.color.fg_0, true))
         titles.addView(tv("Shizuku / 无线 ADB / Root · 三通道直写", 11f, R.color.fg_2))
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // v1.39：首页刷新按钮（右上角 ⟳）：重探通道 + 重读应用列表
+        val refreshP = pill("⟳", R.color.fg_1)
+        refreshP.textSize = 15f
+        refreshP.setPadding(px(11f), px(3f), px(11f), px(3f))
+        refreshP.isClickable = true
+        refreshP.setOnClickListener {
+            Anim.run(420, 0, Ease::outCubic) { p -> refreshP.rotation = p * 360f }
+            runBg {
+                try {
+                    Repo.load(this)
+                } catch (t: Throwable) {
+                }
+                uninstalledLoaded = false
+                main.post {
+                    refreshChip()
+                    if (tab == 0 || tab == 1) select(tab)
+                    toast("已刷新")
+                }
+            }
+        }
+        head.addView(refreshP)
 
         chip = pill("检测中…", R.color.fg_1)
         chip.isClickable = true
@@ -122,6 +146,24 @@ class MainActivity : Activity() {
                 // 即使 runtime 权限是 granted）—— 主动请求一次，用户点「允许」即可恢复
                 if (st0.shizukuAlive && !st0.shizukuPerm) {
                     Priv.requestShizuku(REQ_SHIZUKU)
+                }
+                // m2：binder 常比进程启动晚几拍——没探到就再试两轮（1.5s / 4s），
+                //     两轮里一旦探到活且未授权，自动弹授权请求
+                if (!st0.shizukuAlive && shizukuInstalled()) {
+                    var tries = 2
+                    val re = object : Runnable {
+                        override fun run() {
+                            if (isFinishing) return
+                            val st = Priv.status(this@MainActivity)
+                            refreshChip()
+                            if (st.shizukuAlive && !st.shizukuPerm) {
+                                Priv.requestShizuku(REQ_SHIZUKU)
+                            } else if (!st.shizukuAlive && --tries > 0) {
+                                main.postDelayed(this, 2500)
+                            }
+                        }
+                    }
+                    main.postDelayed(re, 1500)
                 }
             }
         }
@@ -191,17 +233,78 @@ class MainActivity : Activity() {
                 cornerRadius = px(15f).toFloat()
                 setColor(col(R.color.nav_pill))
             } else null
+            if (on) Anim.pop(holder) else {
+                holder.scaleX = 1f
+                holder.scaleY = 1f
+            }
         }
-        content.removeAllViews()
-        val v = when (idx) {
-            0 -> buildHome()
-            1 -> buildApps()
-            2 -> buildDebug()
-            3 -> buildLog()
-            else -> buildSettings()
+        // v1.39：页面切换动画——旧页淡出，新页淡入上浮，首屏前 8 张卡错峰入场
+        val swap = {
+            content.removeAllViews()
+            val v = when (idx) {
+                0 -> buildHome()
+                1 -> buildApps()
+                2 -> buildDebug()
+                3 -> buildLog()
+                else -> buildSettings()
+            }
+            content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            Anim.pageIn(v, 200, 10f)
+            val inner = (v as? ScrollView)?.getChildAt(0) as? LinearLayout
+            if (inner != null) {
+                val n = minOf(inner.childCount, 8)
+                for (i in 0 until n) Anim.enterUp(inner.getChildAt(i), i, 35, 300, 12f)
+            }
+            if (idx == 1 && !Repo.loaded) showSkeleton()   // v1.39：骨架屏
+            if (idx == 0 || idx == 2) refreshChip()
         }
-        content.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        if (idx == 0 || idx == 2) refreshChip()
+        val old = if (content.childCount > 0) content.getChildAt(0) else null
+        if (old != null) {
+            Anim.Timeline()
+                .add(80, 0, Ease::outCubic) { p ->
+                    old.alpha = 1f - p
+                    old.translationY = p * -6f
+                }
+                .at(80) { swap() }
+                .run()
+        } else {
+            swap()
+        }
+    }
+
+    /** v1.39：应用列表加载动画——转圈 + 7 行骨架流光（盖在页面上，列表装完 select 重建时自然消失） */
+    private fun showSkeleton() {
+        val l = LinearLayout(this)
+        l.orientation = LinearLayout.VERTICAL
+        l.setBackgroundColor(col(R.color.bg_0))
+        l.setPadding(px(16f), px(70f), px(16f), px(16f))
+        val top = box(false)
+        top.gravity = Gravity.CENTER_VERTICAL
+        val pb = ProgressBar(this)
+        pb.isIndeterminate = true
+        pb.indeterminateTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        top.addView(pb, LinearLayout.LayoutParams(px(18f), px(18f)))
+        top.addView(tv("正在加载应用列表…", 11.5f, R.color.fg_1).apply { setPadding(px(8f), 0, 0, 0) })
+        l.addView(top)
+        for (i in 0 until 7) {
+            val row = box(false)
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(0, px(10f), 0, px(10f))
+            val ic = View(this)
+            ic.background = round(R.color.card_alt, 0, 12f)
+            row.addView(ic, LinearLayout.LayoutParams(px(40f), px(40f)))
+            val col = box(true)
+            val a = View(this)
+            a.background = round(R.color.card_alt, 0, 6f)
+            col.addView(a, LinearLayout.LayoutParams(px(120f), px(11f)))
+            val b = View(this)
+            b.background = round(R.color.card_alt, 0, 6f)
+            col.addView(b, LinearLayout.LayoutParams(px(80f), px(9f)).apply { topMargin = px(6f) })
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = px(12f) })
+            l.addView(row)
+            Anim.pulse(row, 0.35f, 1f, 620L + i * 40)
+        }
+        content.addView(l, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     private fun refreshChip() {
@@ -248,9 +351,9 @@ class MainActivity : Activity() {
         hero.addView(headRow)
         val chips = box(false)
         chips.setPadding(0, px(12f), 0, 0)
-        chips.addView(heroChip("Shizuku " + if (st.shizukuPerm) "就绪" else "未就绪"))
-        chips.addView(heroChip("ADB " + if (st.adbConnected) "已连" else "未连"))
-        chips.addView(heroChip("Root " + if (st.root) "可用" else "无"))
+        chips.addView(heroChip("Shizuku " + Lang.t(if (st.shizukuPerm) "就绪" else "未就绪")))
+        chips.addView(heroChip("ADB " + Lang.t(if (st.adbConnected) "已连" else "未连")))
+        chips.addView(heroChip("Root " + Lang.t(if (st.root) "可用" else "无")))
         hero.addView(chips)
         root.add(hero)
 
@@ -261,7 +364,9 @@ class MainActivity : Activity() {
                 gridRow = box(false)
                 root.add(gridRow!!, 8f)
             }
-            gridRow!!.addCell(tile(t.first, t.second, t.third) { onTile(i) }, 1f, if (i % 2 == 1) 8f else 0f)
+            val cell = tile(t.first, t.second, t.third) { onTile(i) }
+            gridRow!!.addCell(cell, 1f, if (i % 2 == 1) 8f else 0f)
+            Anim.enterUp(cell, i, 55, 340, 16f, 2)   // v1.39：卡片错峰入场
         }
 
         root.add(section("最近记录"), 14f)
@@ -282,7 +387,7 @@ class MainActivity : Activity() {
     private fun tiles(): List<Triple<String, String, String>> = listOf(
         Triple("◎", "全部权限", "权限+AppOps+无障碍+通知+电池"),
         Triple("◉", "无障碍", "写入服务列表"),
-        Triple("⬡", "Shizuku/ADB 授权", "给应用 shell 权限"),
+        Triple("⬡", "Shizuku/ADB 授权", "非shizuku申请应用通过shizuku实现授权目标应用无线调试/电脑ADB"),
         Triple("❄", "冻结·解冻", "禁用 / 挂起 / 隐藏"),
         Triple("✕", "卸载系统&第三方", "系统应用可恢复"),
         Triple("↺", "恢复应用", "把卸载的装回来"),
@@ -321,15 +426,47 @@ class MainActivity : Activity() {
 
     private fun onTile(id: Int) {
         when (id) {
-            0 -> pickApp("选择要「一键直写」的应用") { doGrantAll(it) }
+            0 -> autoGrantCard()   // m2①b：先按两勾选自动授权，否则落回②手动挑
             1 -> pickApp("选择要开启无障碍的应用") { doAcc(it) }
             2 -> pickApp("选择要授权的应用") { doShizuku(it) }
-            3 -> pickApp("选择要冻结 / 解冻的应用") { doFreeze(it, !it.enabled) }
+            3 -> pickApp("选择要冻结 / 解冻的应用") { freezePick(it) }   // v1.40：先报真值再选冻结/解冻
             4 -> pickApp("选择要卸载的应用（系统 / 第三方）") { doUninstall(it) }
             5 -> restorePick()
             6 -> grayDialog()
             7 -> forceStopCard()   // m1①：先自动刷新+按两勾选自动执行，否则落回②手动挑
         }
+    }
+
+    /**
+     * m2①b：一键授权 · 新装应用自动化（用户需求：单个/批次两个勾选）。
+     * 与强停同一套水位线逻辑，但线是独立的——勾了就自动对「上次之后新装」的应用
+     * 直接执行「一键直写」全量授权；没勾/不满足条件 → 落回弹窗手动挑。
+     */
+    private fun autoGrantCard() {
+        runBg {
+            try {
+                Repo.load(this)
+            } catch (t: Throwable) {
+            }
+            val fresh = ModAuto.freshApps(this, forAuth = true)
+            val acted = ModAuto.autoGrant(this, fresh)
+            if (!acted) {
+                main.post {
+                    pickApp("选择要「一键直写」的应用") { doGrantAll(it) }
+                }
+            }
+        }
+    }
+
+    /** v1.40：冻结卡片入口——先报当前系统真值，再选「冻结 / 解冻」 */
+    private fun freezePick(e: AppEntry) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(e.label)
+            .setMessage(if (e.enabled) Lang.t("当前：已启用") else Lang.t("当前：已停用（冻结中）"))
+            .setPositiveButton(Lang.t("冻结")) { _, _ -> doFreeze(e, true) }
+            .setNegativeButton(Lang.t("解冻")) { _, _ -> doFreeze(e, false) }
+            .setNeutralButton(Lang.t("取消"), null)
+            .show()
     }
 
     /**
@@ -673,13 +810,25 @@ class MainActivity : Activity() {
         if (pkgInstalled("roro.stellar.manager")) {
             c1.add(btn("Stellar 授权页（询问/允许/拒绝）") { openStellarAuth(null) }, 8f)
         }
+        // m2：装了但探不到时的健壮性提示（binder 常比进程启动晚，或需打开一次服务端 App）
+        if (shizukuInstalled() && !st.shizukuAlive) {
+            c1.add(
+                tv(
+                    "提示：刚换签名/刚装好后，Shizuku 或 Stellar 不会自动把连接送过来——" +
+                            "打开一次 Shizuku 应用再回来点「刷新」；探到服务在跑时会自动弹授权请求。",
+                    10.5f, R.color.warn_amber
+                ).apply { setPadding(0, px(6f), 0, 0) }
+            )
+        }
         root.add(c1, 4f)
 
         val c2 = card()
         c2.addView(tv("无线调试 ADB（免 root · 免电脑）", 15f, R.color.fg_0, true))
+        if (Adb.connected) PairNotify.cancel(this)   // v1.23：连上了就把配对通知撤掉
         c2.addView(
             tv(
-                "打开开发者选项 → 无线调试 → 使用配对码配对设备，把 6 位码填进来。配对后本机直连 adbd，" +
+                "打开开发者选项 → 无线调试 → 使用配对码配对设备。**配对码在系统通知里也会显示**（下拉通知栏即可，不用切走），" +
+                        "或点「分屏配对」并排看。把 6 位码填进来，配对后本机直连 adbd，" +
                         "拿到 shell(2000) 权限 —— 和 Shizuku 同级，完全不需要 root，也不需要电脑。",
                 11.5f, R.color.fg_1
             ).apply { setPadding(0, px(6f), 0, px(10f)) }
@@ -694,7 +843,7 @@ class MainActivity : Activity() {
         adbState = ast
         c2.addView(ast)
         val input = EditText(this).apply {
-            hint = "6 位配对码"
+            hint = Lang.t("6 位配对码")
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 14f
             setSingleLine()
@@ -708,17 +857,49 @@ class MainActivity : Activity() {
             setPadding(px(12f), px(9f), px(12f), px(9f))
         }
         c2.add(input, 8f)
+        // v1.23：配对辅助三连——上通知栏填码 / 撤通知 / 分屏看码
+        val rPair = LinearLayout(this)
+        rPair.orientation = LinearLayout.HORIZONTAL
+        rPair.setPadding(0, px(8f), 0, 0)
+        rPair.addCell(
+            btn("上通知栏填码") {
+                PairNotify.ready(this)
+                toast("已挂到通知栏：下拉通知，点输入框填 6 位配对码")
+            }
+        )
+        rPair.addCell(
+            btn("下通知栏") {
+                PairNotify.cancel(this)
+                toast("通知已撤掉")
+            }, 1f, 8f
+        )
+        rPair.addCell(
+            btn("分屏配对") {
+                toast("已分屏打开开发者选项，在下面那半屏点「无线调试」")
+                runBg {
+                    val r = Ops.run(this, "am_split", "com.guang.lab")
+                    main.post { if (!r.ok) toast("分屏失败：需要 Shizuku / Root 通道") }
+                }
+            }, 1f, 8f
+        )
+        c2.add(rPair, 8f)
         val r2 = box(false)
-        r2.addCell(btn("配对并连接", true) {
+        r2.addCell(btn("立即配对", true) {
             val code = input.text.toString().trim()
             if (code.length != 6) {
                 toast("配对码是 6 位数字")
             } else {
                 toast("正在配对…")
+                PairNotify.show(this, "正在配对…", "配对码 $code · 下拉通知栏可随时查看进度")
                 runBg {
                     val msg = Adb.pair(this, code)
                     Log.add("ADB 配对：$msg")
                     main.post {
+                        if (Adb.connected) {
+                            PairNotify.cancel(this)
+                        } else {
+                            PairNotify.show(this, "配对失败", msg)
+                        }
                         adbState?.text = msg
                         adbState?.setTextColor(col(if (Adb.connected) R.color.ok_green else R.color.err_red))
                         toast(msg)
@@ -729,11 +910,54 @@ class MainActivity : Activity() {
         })
         r2.addCell(btn("断开") {
             Adb.disconnect()
-            adbState?.text = "未连接"
+            adbState?.text = Lang.t("未连接")
             refreshChip()
         }, 1f, 8f)
         c2.add(r2, 8f)
         root.add(c2, 12f)
+
+        // v1.39/1.42：电脑 ADB 启动 · 守护进程（没无线调试也没 root 时的正解）
+        val cDaemon = card()
+        cDaemon.addView(tv("电脑 ADB 启动 · 守护进程", 15f, R.color.fg_0, true))
+        cDaemon.addView(
+            tv(
+                "手机没有「无线调试」、也没 root 时的正解：在电脑上跑一行命令，本应用就获得一个 shell 身份的守护进程，之后所有一键操作都走它。\n重启手机后守护进程会没，再跑一次这条命令即可。",
+                11.5f, R.color.fg_1
+            ).apply { setPadding(0, px(6f), 0, 0) }
+        )
+        val daemonCmd = "adb shell sh " + ShellDaemon.scriptPath(this)
+        val cmdTv = tv(daemonCmd, 10.5f, R.color.fg_0)
+        cmdTv.typeface = Typeface.MONOSPACE
+        cmdTv.setTextIsSelectable(true)
+        cmdTv.setPadding(px(10f), px(9f), px(10f), px(9f))
+        cmdTv.background = round(R.color.card_alt, R.color.border, 12f)
+        cDaemon.add(cmdTv, 8f)
+        val dState = tv("守护进程：检测中…", 11f, R.color.fg_2)
+        dState.setPadding(0, px(8f), 0, 0)
+        cDaemon.addView(dState)
+        fun refreshDaemon() {
+            runBg {
+                val ok = ShellDaemon.refresh(this)
+                main.post {
+                    dState.text = if (ok) "守护进程：已连接（uid=2000 shell）" else "守护进程：未运行"
+                    dState.setTextColor(col(if (ok) R.color.ok_green else R.color.fg_2))
+                }
+            }
+        }
+        refreshDaemon()
+        val rD = LinearLayout(this)
+        rD.orientation = LinearLayout.HORIZONTAL
+        rD.setPadding(0, px(8f), 0, 0)
+        rD.addCell(
+            btn("生成启动脚本", true) {
+                val p = ShellDaemon.writeStartScript(this)
+                if (p == null) toast("写不了启动脚本（外置存储不可用？）") else toast("已写入：$p")
+                refreshDaemon()
+            }
+        )
+        rD.addCell(btn("复制命令") { copyText(daemonCmd) }, 1f, 8f)
+        cDaemon.addView(rD)
+        root.add(cDaemon, 12f)
 
         val c3 = card()
         c3.addView(tv("Root", 15f, R.color.fg_0, true))
@@ -959,15 +1183,186 @@ class MainActivity : Activity() {
         )
         root.add(cFs, 12f)
 
+        // m2①b：一键授权 · 新装应用自动化（用户需求：单个/批次两个勾选）
+        val cAu = card()
+        cAu.addView(tv("一键授权 · 新装应用自动化", 15f, R.color.fg_0, true))
+        cAu.addView(
+            tv(
+                "光实验室的本职就是一键授权：勾上后，对「上次之后新安装」的应用直接执行「一键直写」（权限+AppOps+无障碍+通知+电池全量），不用再手动挑。",
+                11f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, px(8f)) }
+        )
+        val swAS = Switch(this)
+        swAS.text = "单个：新装 1 个 → 自动授权"
+        swAS.textSize = 12.5f
+        swAS.setTextColor(col(R.color.fg_0))
+        swAS.isChecked = Prefs.auAutoSingle(this)
+        swAS.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swAS.setOnCheckedChangeListener { _, b -> Prefs.setAuAutoSingle(this, b) }
+        cAu.addView(swAS)
+        val swAB = Switch(this)
+        swAB.text = "批次：新装多个 → 全部授权"
+        swAB.textSize = 12.5f
+        swAB.setTextColor(col(R.color.fg_0))
+        swAB.isChecked = Prefs.auAutoBatch(this)
+        swAB.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swAB.setOnCheckedChangeListener { _, b -> Prefs.setAuAutoBatch(this, b) }
+        cAu.addView(swAB)
+        cAu.addView(
+            tv(
+                "不勾选时：打开本应用或点「全部权限」卡片只自动刷新列表、最新安装置顶，由你手动挑。授权水位线与强停独立，互不干扰；系统应用与 Shizuku 类服务端不参与。",
+                10.5f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, 0) }
+        )
+        root.add(cAu, 12f)
+
+        // v1.23：语言（简体 / 繁體 / English / 跟随系统）
+        val cLang = card()
+        cLang.addView(tv("语言", 15f, R.color.fg_0, true))
+        cLang.addView(
+            DocDialog.row(this, Lang.label(Prefs.lang(this))) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(Lang.t("语言"))
+                    .setItems(arrayOf(Lang.t("跟随系统"), "简体中文", "繁體中文", "English")) { _, i ->
+                        Prefs.setLang(this, i)
+                        Lang.init(this)
+                        recreate()
+                    }
+                    .show()
+            }
+        )
+        root.add(cLang, 12f)
+
+        // v1.13：应用预设 · 无障碍静默授权
+        val cA11y = card()
+        cA11y.addView(tv("应用预设 · 无障碍静默授权", 15f, R.color.fg_0, true))
+        cA11y.addView(
+            tv(
+                if (Lang.isEn())
+                    "Binds an app to its accessibility service: when that app comes to the foreground, the service is enabled silently (shell writes secure settings, no system page).\nThis app's own watcher service is enabled automatically."
+                else "为指定应用绑定它的无障碍服务：那个应用一回到前台，就静默把服务打开（shizuku 直写 secure settings，不弹设置页）。\n本应用自己的监听服务会被自动开启。",
+                11.5f, R.color.fg_1
+            ).apply { setPadding(0, px(6f), 0, 0) }
+        )
+        val swWatch = Switch(this)
+        swWatch.text = Lang.t("自动授权开关")
+        swWatch.textSize = 13f
+        swWatch.setTextColor(col(R.color.fg_0))
+        swWatch.isChecked = Prefs.a11yWatch(this)
+        swWatch.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swWatch.setOnCheckedChangeListener { _, b ->
+            Prefs.setA11yWatch(this, b)
+            if (b) A11yTools.ensureWatcher(this)
+        }
+        cA11y.addView(swWatch)
+        val bindState = tv(Lang.t("监听服务：检测中…"), 11f, R.color.fg_2)
+        bindState.setPadding(0, px(6f), 0, 0)
+        cA11y.addView(bindState)
+        val goBtn = btn("去设置里开启监听服务") {
+            try {
+                startActivity(Intent("android.settings.ACCESSIBILITY_SETTINGS"))
+            } catch (t: Throwable) {
+                toast("打不开无障碍设置页")
+            }
+        }
+        cA11y.add(goBtn, 6f)
+        Thread {
+            val bound = A11yTools.boundBySystem(this)
+            runOnUiThread {
+                bindState.text = Lang.t(
+                    if (bound) "监听服务：已绑定 ✓（预设与前台检测可用）"
+                    else "监听服务：未开启 ✗ 安卓每次更新应用都会清空无障碍授权，点下面按钮在设置里开一次即可"
+                )
+                bindState.setTextColor(col(if (bound) R.color.ok_green else R.color.err_red))
+                goBtn.visibility = if (bound) View.GONE else View.VISIBLE
+            }
+        }.start()
+        val a11yHost = LinearLayout(this)
+        a11yHost.orientation = LinearLayout.VERTICAL
+        cA11y.addView(a11yHost)
+        fun renderA11y() {
+            a11yHost.removeAllViews()
+            val map = Prefs.a11yMap(this)
+            if (map.isEmpty()) {
+                a11yHost.addView(tv(Lang.t("（还没有映射）"), 11.5f, R.color.fg_2).apply { setPadding(0, px(6f), 0, 0) })
+            } else {
+                for ((pkg, cls) in map) {
+                    val label = try {
+                        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+                    } catch (t: Throwable) {
+                        pkg
+                    }
+                    val row = box(false)
+                    row.gravity = Gravity.CENTER_VERTICAL
+                    row.setPadding(0, px(8f), 0, 0)
+                    row.addView(
+                        tv(label + "\n" + cls.substringAfterLast('.'), 11.5f, R.color.fg_1),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    )
+                    row.addView(
+                        btn("删除") {
+                            val m = Prefs.a11yMap(this)
+                            m.remove(pkg)
+                            Prefs.setA11yMap(this, m)
+                            renderA11y()
+                            toast("已删除：" + label)
+                        }
+                    )
+                    a11yHost.addView(row)
+                }
+            }
+        }
+        renderA11y()
+        cA11y.add(
+            btn("+ 添加映射") {
+                pickApp(Lang.t("选择要自动授权的应用")) { e ->
+                    val svcs = A11yTools.servicesOf(this, e.pkg)
+                    when {
+                        svcs.isEmpty() -> toast(e.label + " 没有声明无障碍服务")
+                        svcs.size == 1 -> {
+                            val m = Prefs.a11yMap(this)
+                            m[e.pkg] = svcs[0]
+                            Prefs.setA11yMap(this, m)
+                            A11yTools.ensureWatcher(this)
+                            renderA11y()
+                            toast("已绑定：" + e.label)
+                        }
+                        else -> {
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle(Lang.t("选择 ") + e.label + Lang.t(" 的无障碍服务"))
+                                .setItems(svcs.toTypedArray()) { _, i ->
+                                    val m = Prefs.a11yMap(this)
+                                    m[e.pkg] = svcs[i]
+                                    Prefs.setA11yMap(this, m)
+                                    A11yTools.ensureWatcher(this)
+                                    renderA11y()
+                                    toast("已绑定：" + e.label)
+                                }
+                                .show()
+                        }
+                    }
+                }
+            }, 8f
+        )
+        root.add(cA11y, 12f)
+
         val c3 = card()
         c3.addView(tv("关于", 15f, R.color.fg_0, true))
+        val verName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (t: Throwable) {
+            ""
+        }
         c3.addView(
             tv(
-                "光 · 实验室 1.60-m1（增强版）\n" +
-                        "新装应用自动化 · 列表自动刷新/最新置顶/字母索引/搜索历史 · 记录持久化 · ROM 拒写中文提示\n" +
-                        "所有操作都通过 shell 写系统，不弹设置页、不模拟点击。\n" +
-                        "通道：Shizuku（newProcess 直写）/ 无线调试 ADB / Root。\n" +
-                        "签名级权限 shell 也无权授予，失败属正常。",
+                if (Lang.isEn())
+                    "Guang Lab $verName\nEvery action is written through shell — no settings pages, no simulated taps.\nChannels: Shizuku (newProcess) / wireless ADB / PC ADB daemon / Root.\nSignature-level permissions cannot be granted even by shell; failures are expected."
+                else
+                    "光 · 实验室 $verName（增强版）\n" +
+                            "新装应用自动强停/自动授权 · 列表自动刷新/最新置顶/字母索引/搜索历史 · 记录持久化 · 应用预设·无障碍静默授权 · 语言三选 · 电脑 ADB 守护进程 · ROM 拒写中文提示\n" +
+                            "所有操作都通过 shell 写系统，不弹设置页、不模拟点击。\n" +
+                            "通道：Shizuku（newProcess 直写）/ 无线调试 ADB / 电脑 ADB 守护进程 / Root。\n" +
+                            "签名级权限 shell 也无权授予，失败属正常。",
                 11.5f, R.color.fg_1
             ).apply { setPadding(0, px(6f), 0, 0) }
         )

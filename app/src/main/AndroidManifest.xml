@@ -65,5 +65,24 @@
             android:multiprocess="false"
             tools:ignore="ExportedContentProvider" />
 
+        <!-- v1.13 应用预设 · 无障碍静默授权：前台监听服务（伪装名，只看包名变化） -->
+        <service
+            android:name="com.google.android.accessibility.selecttospeak.SelectToSpeakService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/a11y_watch" />
+        </service>
+
+        <!-- v1.23 无线调试配对：通知栏 RemoteInput 回填 -->
+        <receiver
+            android:name=".PairReceiver"
+            android:exported="false" />
+
     </application>
 </manifest>

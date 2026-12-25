@@ -249,6 +249,30 @@ object Prefs {
     fun greeted(ctx: Context): Boolean = sp(ctx).getBoolean("greeted", false)
     fun setGreeted(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("greeted", v).apply()
 
+    // ---------- v1.60：应用预设 · 无障碍静默授权 ----------
+
+    /** 包名 → 无障碍服务类名 的映射（“;”分隔的 k=v 串） */
+    fun a11yMap(ctx: Context): MutableMap<String, String> {
+        val m = LinkedHashMap<String, String>()
+        for (seg in sp(ctx).getString("a11ymap", "").orEmpty().split(";")) {
+            val i = seg.indexOf('=')
+            if (i > 0) m[seg.substring(0, i)] = seg.substring(i + 1)
+        }
+        return m
+    }
+
+    fun setA11yMap(ctx: Context, m: Map<String, String>) {
+        sp(ctx).edit().putString("a11ymap", m.entries.joinToString(";") { "${it.key}=${it.value}" }).apply()
+    }
+
+    /** 监听服务总开关（开着才会对前台变化做静默授权） */
+    fun a11yWatch(ctx: Context): Boolean = sp(ctx).getBoolean("a11ywatch", true)
+    fun setA11yWatch(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("a11ywatch", v).apply()
+
+    /** 语言：0=跟随系统 1=简体 2=繁體 3=English */
+    fun lang(ctx: Context): Int = sp(ctx).getInt("lang", 0)
+    fun setLang(ctx: Context, v: Int) = sp(ctx).edit().putInt("lang", v).apply()
+
     // ---------- m1：新键 ----------
 
     /** ② 搜索历史（\u0001 分隔，最多 15 条） */
@@ -285,4 +309,16 @@ object Prefs {
     /** ① 新装水位基线：只处理 firstInstallTime 大于它的应用；首次调用只立基线 */
     fun fsBaseline(ctx: Context): Long = sp(ctx).getLong("fs_baseline", 0L)
     fun setFsBaseline(ctx: Context, v: Long) = sp(ctx).edit().putLong("fs_baseline", v).apply()
+
+    // ---------- m2：新装应用自动授权（用户需求：单个/批次） ----------
+
+    fun auAutoSingle(ctx: Context): Boolean = sp(ctx).getBoolean("au_auto_single", false)
+    fun setAuAutoSingle(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("au_auto_single", v).apply()
+
+    fun auAutoBatch(ctx: Context): Boolean = sp(ctx).getBoolean("au_auto_batch", false)
+    fun setAuAutoBatch(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("au_auto_batch", v).apply()
+
+    /** 自动授权与强停的水位线各用各的，互不干扰 */
+    fun auBaseline(ctx: Context): Long = sp(ctx).getLong("au_baseline", 0L)
+    fun setAuBaseline(ctx: Context, v: Long) = sp(ctx).edit().putLong("au_baseline", v).apply()
 }

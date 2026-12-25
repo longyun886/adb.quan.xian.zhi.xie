@@ -175,6 +175,21 @@ case "$A" in
     fi
     ;;
 
+  # 系统是否真的把本应用的无障碍服务绑上了（settings 字符串不算数）
+  # 分屏打开开发者选项（无线调试配对时并排看码）
+  am_split)
+    am start --windowingMode 3 -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS >/dev/null 2>&1
+    echo "R|sys|分屏|ok|已分屏打开开发者选项"
+    ;;
+  a11y_state)
+    s=$(settings get secure enabled_accessibility_services 2>/dev/null)
+    d=$(dumpsys accessibility 2>/dev/null | sed -n '/Enabled services:/p' | head -n 1)
+    e=$(dumpsys accessibility 2>/dev/null | sed -n '/Bound services:/,/Enabled services:/p' | grep -c "光\|guang" 2>/dev/null)
+    case "$d" in
+      *com.guang.lab*) echo "A11Y|bound|$e" ;;
+      *) if [ -n "$s" ] && [ "$s" != "null" ]; then echo "A11Y|stale|settings 有但系统没绑"; else echo "A11Y|off|未启用"; fi ;;
+    esac
+    ;;
   acc_on)
     t="$P/$E"
     c=$(settings get secure enabled_accessibility_services)
@@ -387,8 +402,13 @@ PROPEOF
     exit 0
     ;;
   server_state)
-    if ps -A 2>/dev/null | grep -q shizuku_server; then echo "SRV|Shizuku"; fi
-    if ps -A 2>/dev/null | grep -q stellar_server; then echo "SRV|Stellar"; fi
+    # pidof 走 /proc 索引，比 `ps -A | grep` 快一个数量级（后者要遍历所有进程）
+    a=$(pidof shizuku_server 2>/dev/null)
+    if [ -z "$a" ]; then a=$(ps -A 2>/dev/null | grep -c shizuku_server 2>/dev/null); fi
+    [ -n "$a" ] && [ "$a" != "0" ] && echo "SRV|Shizuku"
+    b=$(pidof stellar_server 2>/dev/null)
+    if [ -z "$b" ]; then b=$(ps -A 2>/dev/null | grep -c stellar_server 2>/dev/null); fi
+    [ -n "$b" ] && [ "$b" != "0" ] && echo "SRV|Stellar"
     exit 0
     ;;
   listdisabled)

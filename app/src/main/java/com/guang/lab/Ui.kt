@@ -38,7 +38,7 @@ fun Context.col(id: Int): Int = getColor(id)
 
 fun Context.tv(s: CharSequence, sp: Float = 14f, colorId: Int = R.color.fg_0, bold: Boolean = false): TextView =
     TextView(this).apply {
-        text = s
+        text = Lang.t(this@tv, s.toString())   // v1.23：三语运行时切换
         textSize = sp
         setTextColor(col(colorId))
         if (bold) setTypeface(typeface, Typeface.BOLD)
@@ -160,16 +160,16 @@ fun Context.hideKeyboard(v: View) {
 
 fun Activity.confirm(title: String, msg: String, danger: Boolean = false, onOk: () -> Unit) {
     AlertDialog.Builder(this)
-        .setTitle(title)
-        .setMessage(msg)
-        .setPositiveButton(if (danger) "确认执行" else "确定") { _, _ -> onOk() }
-        .setNegativeButton("取消", null)
+        .setTitle(Lang.t(this, title))
+        .setMessage(Lang.t(this, msg))
+        .setPositiveButton(Lang.t(this, if (danger) "确认执行" else "确定")) { _, _ -> onOk() }
+        .setNegativeButton(Lang.t(this, "取消"), null)
         .show()
 }
 
 fun Activity.ask(title: String, hint: String, onOk: (String) -> Unit) {
     val e = EditText(this).apply {
-        this.hint = hint
+        this.hint = Lang.t(this@ask, hint)
         textSize = 14f
         setTextColor(col(R.color.fg_0))
         setHintTextColor(col(R.color.fg_2))
@@ -177,22 +177,23 @@ fun Activity.ask(title: String, hint: String, onOk: (String) -> Unit) {
         setPadding(px(24f), px(12f), px(24f), px(12f))
     }
     AlertDialog.Builder(this)
-        .setTitle(title)
+        .setTitle(Lang.t(this, title))
         .setView(e)
-        .setPositiveButton("确定") { _, _ -> onOk(e.text.toString().trim()) }
-        .setNegativeButton("取消", null)
+        .setPositiveButton(Lang.t(this, "确定")) { _, _ -> onOk(e.text.toString().trim()) }
+        .setNegativeButton(Lang.t(this, "取消"), null)
         .show()
 }
 
 /** 结果对话框：分组打勾/打叉，附「复制脚本」 */
 fun Activity.report(title: String, r: Priv.R, script: String? = null) {
+    val titleT = Lang.t(this, title)
     val items = Ops.parse(r.out)
     if (items.isEmpty()) {
         var msg = if (r.out.isBlank()) "没有输出（通道：${r.chan.title}）" else r.out.trim().takeLast(1600)
         // m1④：失败时给一句人话提示
         if (!r.ok) ModHint.zh(r.out)?.let { msg += "\n\n【提示】" + it }
         AlertDialog.Builder(this)
-            .setTitle(title)
+            .setTitle(titleT)
             .setMessage(msg)
             .setPositiveButton("知道了", null)
             .show()
@@ -242,7 +243,7 @@ fun Activity.report(title: String, r: Priv.R, script: String? = null) {
         }
     }
     val b = AlertDialog.Builder(this)
-        .setTitle(title)
+        .setTitle(titleT)
         .setMessage(sb)
         .setPositiveButton("知道了", null)
     if (script != null) b.setNeutralButton("复制脚本") { _, _ -> copyText(script) }
@@ -360,7 +361,7 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
     val topRow = box(false)
     topRow.gravity = Gravity.CENTER_VERTICAL
     val search = EditText(this).apply {
-        hint = "搜索应用 / 包名"
+        hint = Lang.t(this@doPickApp, "搜索应用 / 包名")
         textSize = 14f
         setSingleLine()
         setTextColor(col(R.color.fg_0))
@@ -440,7 +441,7 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
         if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list))
     }
 
-    val dlg = AlertDialog.Builder(this).setTitle(title).setView(root).setNegativeButton("取消", null).create()
+    val dlg = AlertDialog.Builder(this).setTitle(Lang.t(this, title)).setView(root).setNegativeButton("取消", null).create()
     list.setOnItemClickListener { _, _, pos, _ ->
         val e = adapter.getItem(pos)
         val q = search.text.toString().trim()

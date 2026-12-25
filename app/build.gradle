@@ -11,8 +11,8 @@ android {
         applicationId "com.guang.lab"
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName "1.60-m1"
+        versionCode 10
+        versionName "1.60-m2"
     }
 
     buildTypes {

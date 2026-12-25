@@ -53,8 +53,9 @@ object Priv {
         } catch (t: Throwable) {
             -1
         },
-        adbConnected = Adb.connected,
-        adbState = Adb.state,
+        // v1.39：电脑 ADB 守护进程也算一条「无线 ADB」后路
+        adbConnected = Adb.connected || ShellDaemon.cached(),
+        adbState = if (!Adb.connected && ShellDaemon.cached()) "守护进程已连接" else Adb.state,
         root = hasRoot()
     )
 
@@ -150,17 +151,21 @@ object Priv {
             else -> listOf(Kind.SHIZUKU, Kind.ADB, Kind.ROOT)
         }
         val errs = StringBuilder()
+        val t0 = System.currentTimeMillis()
         for (k in order) {
             val out: String? = when (k) {
                 Kind.SHIZUKU -> execShizuku(script, timeoutMs)
-                Kind.ADB -> Adb.exec(ctx, script, timeoutMs)
+                // v1.39：ADB 分支先试守护进程（127.0.0.1:4790x，快），没有再走无线调试
+                Kind.ADB -> ShellDaemon.exec(script, timeoutMs)
+                    ?: (if (Adb.connected) Adb.exec(ctx, script, timeoutMs) else null)
                 Kind.ROOT -> execRoot(script, timeoutMs)
                 Kind.PRIVAPP -> null
                 Kind.NONE -> null
             }
             if (out != null) {
                 lastChan = k
-                android.util.Log.i("GuangLab", "exec via " + k.title + " len=" + out.length + " head=" + out.lineSequence().firstOrNull().orEmpty().take(120))
+                val ms = System.currentTimeMillis() - t0
+                android.util.Log.i("GuangLab", "exec via " + k.title + " in " + ms + "ms len=" + out.length + " head=" + out.lineSequence().firstOrNull().orEmpty().take(120))
                 return R(true, out, k)
             }
             android.util.Log.w("GuangLab", "channel " + k.title + " failed: " + (when (k) {

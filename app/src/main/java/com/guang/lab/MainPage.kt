@@ -113,6 +113,14 @@ class MainActivity : Activity() {
         }
         head.addView(refreshP)
 
+        // m7：❓ 操作说明按钮（用户需求：刷新按钮旁加提示按钮说明操作方式）
+        val helpP = pill("❓", R.color.fg_1)
+        helpP.textSize = 15f
+        helpP.setPadding(px(11f), px(3f), px(11f), px(3f))
+        helpP.isClickable = true
+        helpP.setOnClickListener { showHelp() }
+        head.addView(helpP)
+
         chip = pill("检测中…", R.color.fg_1)
         chip.isClickable = true
         chip.setOnClickListener { select(2) }
@@ -670,6 +678,31 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** m7：❓ 操作说明（刷新按钮旁的提示按钮——把首页各控件与轮椅模式的操作方式说清） */
+    private fun showHelp() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("操作说明")
+            .setMessage(
+                "【首页】\n" +
+                        "· ⟳ 刷新：重探授权通道（Shizuku / 无线 ADB / Root）并重读应用列表；右侧徽章绿=有通道、红=无通道，点徽章去「通道」页\n" +
+                        "· 搜索框：输入名称或包名即时过滤；搜索会记进历史，点历史条快速回填\n" +
+                        "· 应用条目：单击看详情；长按出快捷菜单（冻结/解冻、强制停止、卸载、查看详情）\n" +
+                        "· 导航：首页 / 应用 / 通道 / 记录 / 设置\n\n" +
+                        "【右侧字母索引条】\n" +
+                        "· 点字母：直达该字母段；数字/符号开头的应用在末尾「#」段\n" +
+                        "· 长按约半秒（震动）后上下滑：调整字号 7–30f，松手生效并全局记忆（设置页也有滑块）\n" +
+                        "· 页面矮装不下时自动收缩字号，全部字母始终可见可点\n" +
+                        "· 缩放时的状态提示显示在搜索框里（金色高亮），松手自动还原\n\n" +
+                        "【🦼 轮椅模式（无线调试配对）】\n" +
+                        "· 第一击：武装 120 秒，自动打开开发者选项，无障碍自动滚动找到「无线调试」并点进去；开关没开替你开；万一滚过头会自动回滚\n" +
+                        "· 第二击：无障碍代点「使用配对码配对设备」，6 位配对码自动读取、自动配对；配对码也会出现在系统通知里\n" +
+                        "· 无障碍监听没开时会先引导开启，之后由通道/保活自动维持\n\n" +
+                        "【设置页】应用预设（新装应用自动强停/授权，可单个/批次）· 索引字号滑块 · 保活开关"
+            )
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
     private fun refreshApps() {
         val ad = appsAdapter ?: return
         if (filter == 4) {
@@ -737,7 +770,11 @@ class MainActivity : Activity() {
         val secs = ad.sections()
         val sb = searchBox
         if (secs.size >= 4) holder.addView(
-            indexStrip(secs, lv, onHint = if (sb == null) null else { h -> sb.hint = h ?: "搜索应用 / 包名" })
+            indexStrip(secs, lv, onHint = if (sb == null) null else { h, on ->
+                // m7：缩放提示金色高亮在搜索框里，松手还原灰色 hint
+                sb.hint = if (on) (h ?: "搜索应用 / 包名") else "搜索应用 / 包名"
+                sb.setHintTextColor(col(if (on) R.color.accent_gold else R.color.fg_2))
+            })
         )
     }
 

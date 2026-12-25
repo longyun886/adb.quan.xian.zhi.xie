@@ -506,9 +506,13 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
         if (recentFirst) return
         val secs = adapter.sections()
         // m6：长按缩放提示发到弹窗搜索框（不弹气泡，避免不同页面遮挡各异）
+        // m7：缩放期间金色高亮（accent_gold），松手还原灰色 hint
         val defaultHint = Lang.t(this@doPickApp, "搜索应用 / 包名")
         if (secs.size >= 4) stripHolder.addView(
-            indexStrip(secs, list, onHint = { h -> search.hint = h ?: defaultHint })
+            indexStrip(secs, list, onHint = { h, on ->
+                search.hint = if (on) (h ?: defaultHint) else defaultHint
+                search.setHintTextColor(col(if (on) R.color.accent_gold else R.color.fg_2))
+            })
         )
     }
 

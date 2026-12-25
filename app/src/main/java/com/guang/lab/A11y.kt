@@ -91,12 +91,20 @@ object Wheel {
     @Volatile private var busy = false
     /** m5：每个代点目标的上次点击时刻（毫秒）——事件流驱动 + 6 秒节流，防抖防连点 */
     private val lastClick = HashMap<String, Long>()
-    /** m6：已向前滚动次数（打开的是正常开发者选项页后，「无线调试」行常在屏外，要替用户滚） */
+    /** m6：已滚动次数（屏外行不在节点树，得滚进视野；m7 过头回滚也计入，进详情页时重置） */
     private var scrolls = 0
+    /** m7：上一个事件在不在无线调试详情页（换页时重置滚动预算） */
+    private var wasDetail = false
+
+    // m7：页面识别关键词——详情页三件套：配对码入口 / IP 地址 / 已配对设备
+    private val PAIR_ENTRY_KEYS = listOf("使用配对码", "pairing code")
+    private val DETAIL_KEYS = PAIR_ENTRY_KEYS + listOf("IP 地址", "IP address", "已配对设备", "Paired device")
+    private val DEV_KEYS = listOf("开发者选项", "Developer options", "USB 调试", "USB debugging")
 
     fun arm(ctx: Context) {
         busy = false
         scrolls = 0
+        wasDetail = false
         lastClick.clear()
         Prefs.setWheelUntil(ctx, System.currentTimeMillis() + WINDOW_MS)
     }
@@ -111,8 +119,14 @@ object Wheel {
      *   2) 「使用配对码配对设备」按钮：代点（无线调试详情页上）；
      *   3) 「无线调试」总开关：没开就代开（开发者选项页 / 详情页都适用）；
      *   4) 开发者选项页的「无线调试」行：代点进入详情页；
-     *   5) 目标都不在屏上：向前滚动找（m6——行在屏外时不在节点树里，
+     *   5) 目标都不在屏上：滚动找（m6——行在屏外时不在节点树里，
      *      必须先滚进视野 4 才能命中；ShizukuX 同款路线）。
+     * m7（真机反馈：不黑屏了但「找不到无线调试」「进详情页却滑到已配对列表」）：
+     *   · 行识别重写——设置页文字在子 TextView、点击容器在父行、开关是行的兄弟，
+     *     m6 的 findClickable/findSwitch 要求「文字+可点击/可勾选同节点」真机永远匹配不上；
+     *   · 页识别——只有开发者选项页才点「无线调试」行（详情页点同名标题会把总开关点灭）；
+     *   · 过头回滚——整页 SCROLL_FORWARD 会把「使用配对码」跳到屏外落进「已配对设备」段，
+     *     见到已配对列表而见不到配对码入口时改滚 BACKWARD，一进一退必收敛。
      * 必须在 armed 状态才会动手；代点 6 秒/滚动 2.5 秒节流，事件到了重试，120 秒内收敛。
      */
     fun onSettings(svc: AccessibilityService, event: AccessibilityEvent) {
@@ -145,9 +159,15 @@ object Wheel {
             return
         }
 
+        // 页识别（m7）：详情页认 IP 地址/配对码入口/已配对设备；开发者选项页认标题与「USB 调试」
+        val isDetail = hasText(root, DETAIL_KEYS)
+        val isDev = !isDetail && hasText(root, DEV_KEYS)
+        if (isDetail && !wasDetail) scrolls = 0   // 刚进详情页：滚动预算重开
+        wasDetail = isDetail
+
         // 2) 无线调试详情页上的「使用配对码配对设备」：代点（原 m4 逻辑，改为节流重试）
         if (throttle("pairbtn")) {
-            val node = findClickable(root, listOf("使用配对码", "配对码配对", "Pair device with pairing code", "pairing code"))
+            val node = findRow(root, listOf("使用配对码", "配对码配对", "Pair device with pairing code", "pairing code"))
             if (node != null) {
                 mark("pairbtn")
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -156,9 +176,9 @@ object Wheel {
             }
         }
 
-        // 3) 「无线调试」总开关：在开关页/开发者选项页上，没开就替用户打开
+        // 3) 「无线调试」总开关：在详情页/开发者选项页上，没开就替用户打开
         if (throttle("wdswitch")) {
-            val sw = findSwitch(root, listOf("无线调试", "Wireless debugging", "ADB 无线调试", "无线调试"))
+            val sw = findSwitch(root, listOf("无线调试", "Wireless debugging"))
             if (sw != null && !sw.isChecked) {
                 mark("wdswitch")
                 sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -167,9 +187,10 @@ object Wheel {
             }
         }
 
-        // 4) 还在开发者选项页：代点「无线调试」行进详情页（树里有配对码入口说明已在详情页，别点行）
-        if (throttle("wdrow") && !hasPairEntry(root)) {
-            val node = findClickable(root, listOf("无线调试", "Wireless debugging"))
+        // 4) 还在开发者选项页：代点「无线调试」行进详情页
+        //    m7 加页识别：详情页的同名标题/总开关行绝不能点（会把开关点灭）
+        if (throttle("wdrow") && isDev) {
+            val node = findRow(root, listOf("无线调试", "Wireless debugging"))
             if (node != null) {
                 mark("wdrow")
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -178,14 +199,22 @@ object Wheel {
             }
         }
 
-        // 5) m6：目标都还不在屏上（屏外的行不在节点树里）→ 向前滚动寻找
+        // 5) 目标都还不在屏上（屏外的行不在节点树里）→ 滚动寻找
+        //    m7：整页一跳会跳过头——详情页落到「已配对设备」段还不见配对码入口时回滚；
+        //    滚太深连页都认不出时每 4 屏回摇 1 屏，避免在列表底部空转
         if (throttle("scroll", 2_500) && scrolls < 24) {
             val sc = findScrollable(root)
             if (sc != null) {
                 mark("scroll")
                 scrolls++
-                sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                Log.add("轮椅模式：滚动寻找「无线调试」…")
+                val overshot = isDetail && !hasText(root, PAIR_ENTRY_KEYS) &&
+                        hasText(root, listOf("已配对设备", "Paired device"))
+                val back = overshot || (!isDetail && !isDev && scrolls % 4 == 0)
+                sc.performAction(
+                    if (back) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                )
+                Log.add(if (back) "轮椅模式：滚过了，回滚找目标…" else "轮椅模式：滚动寻找「无线调试」…")
             }
         }
     }
@@ -222,53 +251,107 @@ object Wheel {
         }
     }
 
-    private fun findClickable(n: AccessibilityNodeInfo?, keys: List<String>): AccessibilityNodeInfo? {
-        if (n == null) return null
-        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
-        if (n.isClickable && keys.any { txt.contains(it, true) }) return n
-        for (i in 0 until n.childCount) {
-            try {
-                findClickable(n.getChild(i), keys)?.let { return it }
-            } catch (t: Throwable) {
-            }
-        }
-        return null
-    }
+    // ---------- m7：节点匹配重写（设置页的行 = 文字子节点 + 可点击容器父行 + 兄弟开关） ----------
 
-    /** m5：找「无线调试」总开关节点（可勾选；命中自身文字或父行标签） */
-    private fun findSwitch(n: AccessibilityNodeInfo?, keys: List<String>): AccessibilityNodeInfo? {
-        if (n == null) return null
-        if (n.isCheckable) {
-            val own = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
-            if (keys.any { own.contains(it, true) }) return n
-            try {
-                val p = n.parent
-                val pt = ((p?.text?.toString()) ?: "") + " " + ((p?.contentDescription?.toString()) ?: "")
-                if (keys.any { pt.contains(it, true) }) return n
-            } catch (t: Throwable) {
-            }
-        }
-        for (i in 0 until n.childCount) {
-            try {
-                findSwitch(n.getChild(i), keys)?.let { return it }
-            } catch (t: Throwable) {
-            }
-        }
-        return null
-    }
-
-    /** m5：树上有没有配对码入口（有=已在无线调试详情页，不用再点列表行） */
-    private fun hasPairEntry(n: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
-        if (n == null || depth > 20) return false
+    /** m7：树上有没有这些字（页识别 / 过头判断用） */
+    private fun hasText(n: AccessibilityNodeInfo?, keys: List<String>, depth: Int = 0): Boolean {
+        if (n == null || depth > 22) return false
         val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
-        if (txt.contains("使用配对码", true) || txt.contains("pairing code", true)) return true
+        if (keys.any { txt.contains(it, true) }) return true
         for (i in 0 until n.childCount) {
             try {
-                if (hasPairEntry(n.getChild(i), depth + 1)) return true
+                if (hasText(n.getChild(i), keys, depth + 1)) return true
             } catch (t: Throwable) {
             }
         }
         return false
+    }
+
+    /**
+     * m7：代点目标的行——先命中文字，再向上爬最近的可点击祖先（≤6 层）。
+     * m6 老 findClickable 要求「文字+可点击」同一节点：设置页文字在子 TextView、
+     * 点击容器在父行，真机上永远匹配不上（「找不到无线调试」根因）。
+     * 爬不到可点击的返回文字节点本身（performAction 不成也无妨，节流后事件会再来）。
+     */
+    private fun findRow(n: AccessibilityNodeInfo?, keys: List<String>, depth: Int = 0): AccessibilityNodeInfo? {
+        if (n == null || depth > 22) return null
+        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
+        if (keys.any { txt.contains(it, true) }) {
+            var cur: AccessibilityNodeInfo? = n
+            var up = 0
+            while (cur != null && up < 6) {
+                if (cur.isClickable) return cur
+                val p = try {
+                    cur.parent
+                } catch (t: Throwable) {
+                    null
+                }
+                if (p == null) break
+                cur = p
+                up++
+            }
+            return n
+        }
+        for (i in 0 until n.childCount) {
+            try {
+                findRow(n.getChild(i), keys, depth + 1)?.let { return it }
+            } catch (t: Throwable) {
+            }
+        }
+        return null
+    }
+
+    /**
+     * m7：总开关——开关是行的「兄弟」不是「儿子」，m6 老实现只查自身/父级文字，
+     * HyperOS/原版设置页都匹配不上（真机「找不到无线调试」根因之二）。
+     * 现在：全树收集命中文字 → 3 层内爬出所在行（爬不到=标题命中，跳过）→
+     * 行子树浅搜（≤4 层）可勾选节点。浅搜防爬到大容器摸到别行的开关（误开 USB 调试之类）。
+     */
+    private fun findSwitch(root: AccessibilityNodeInfo, keys: List<String>): AccessibilityNodeInfo? {
+        val hits = ArrayList<AccessibilityNodeInfo>()
+        collectText(root, keys, hits, 0)
+        for (h in hits) {
+            var row: AccessibilityNodeInfo? = h
+            var up = 0
+            while (row != null && up < 3 && !row.isClickable) {
+                row = try {
+                    row.parent
+                } catch (t: Throwable) {
+                    null
+                }
+                up++
+            }
+            if (row != null && row.isClickable) {
+                findCheckable(row, 0)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 收集文字/contentDescription 命中的节点（findSwitch 用） */
+    private fun collectText(n: AccessibilityNodeInfo?, keys: List<String>, out: ArrayList<AccessibilityNodeInfo>, depth: Int) {
+        if (n == null || depth > 22 || out.size > 16) return
+        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
+        if (keys.any { txt.contains(it, true) }) out.add(n)
+        for (i in 0 until n.childCount) {
+            try {
+                collectText(n.getChild(i), keys, out, depth + 1)
+            } catch (t: Throwable) {
+            }
+        }
+    }
+
+    /** 行子树里浅搜可勾选节点（≤4 层） */
+    private fun findCheckable(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (n == null || depth > 4) return null
+        if (n.isCheckable) return n
+        for (i in 0 until n.childCount) {
+            try {
+                findCheckable(n.getChild(i), depth + 1)?.let { return it }
+            } catch (t: Throwable) {
+            }
+        }
+        return null
     }
 
     /** m6：找可滚动容器（开发者选项页 RecyclerView），供第 5 步滚动寻找 */

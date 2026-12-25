@@ -214,13 +214,14 @@ object ModHint {
  *   · 手势：长按索引条上下滑=缩放（7–30f 实时）。m5 的长按后 MOVE 根本不会派发
  *     （onTouch 在 DOWN 未消费，事件流已断），缩放/平移全部失灵——现由手势处理器全接管触摸流；
  *   · 提示：缩放状态不再弹气泡（悬浮窗一挡就看不见、不同页面遮挡各异），
- *     直接显示在当前页的搜索框里（[onHint] 回调，null=还原搜索框 hint）。
+ *     直接显示在当前页的搜索框里（[onHint] 回调）；m7 起缩放期间搜索框 hint
+ *     金色高亮（accent_gold）——回调第二参 active=true 表示缩放进行中，false=还原灰色 hint。
  * 字号也可在设置页滑块调（7..30f），两处同步；渲染时以「放得下」为上限。
  */
 fun Context.indexStrip(
     sections: List<Pair<String, Int>>,
     list: ListView,
-    onHint: ((String?) -> Unit)? = null
+    onHint: ((String?, Boolean) -> Unit)? = null
 ): LinearLayout {
     val col = box(true)
     col.gravity = Gravity.CENTER_VERTICAL
@@ -258,12 +259,13 @@ fun Context.indexStrip(
 /**
  * m6：索引条手势处理器（全接管触摸流）。
  * DOWN 消费 + 450ms 自判长按；未长按抬手=点字母跳转；长按后上下滑=缩放（7–30f 实时生效），
- * 状态提示经 [onHint] 发到搜索框（null=还原），全程不弹任何窗、不遮挡列表。
+ * 状态提示经 [onHint] 发到搜索框（null=还原；m7 第二参 active=true 时搜索框金色高亮），
+ * 全程不弹任何窗、不遮挡列表。
  */
 class IdxAdjust(
     private val ctx: Context,
     private val col: LinearLayout,
-    private val onHint: ((String?) -> Unit)?
+    private val onHint: ((String?, Boolean) -> Unit)?
 ) {
 
     private var armed = false
@@ -305,7 +307,7 @@ class IdxAdjust(
                 val wasArmed = armed
                 armed = false
                 if (wasArmed) {
-                    if (ev.actionMasked == MotionEvent.ACTION_UP) onHint?.invoke(null)   // 松手还原搜索框
+                    onHint?.invoke(null, false)   // 松手/取消都还原搜索框（m7：连同高亮一起还原）
                 } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
                     try {
                         target?.invoke()
@@ -325,7 +327,7 @@ class IdxAdjust(
             eff < v -> "字号 $v f · 此页装不下，已按 $eff f 显示（字母全部可见）"
             else -> "缩放 $v f（7–30）· 上下滑继续调，松手生效"
         }
-        onHint?.invoke(txt)
+        onHint?.invoke(txt, true)
     }
 }
 

@@ -68,6 +68,17 @@ class MainActivity : Activity() {
         Log.init(this)   // m1③：记录持久化——拉后台/重启不丢（需求③）
         Lang.init(this)   // v1.23：语言（简/繁/英/跟随系统）
 
+        // m4：通知权限（Android 13+，保活/配对进度通知用）；通道可用时也会静默自授
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 5002)
+            } catch (t: Throwable) {
+            }
+        }
+
         val root = box(true)
         root.setBackgroundColor(Color.TRANSPARENT)   // 用主题的 bg_app 渐变
 
@@ -136,6 +147,11 @@ class MainActivity : Activity() {
             // m1①：打开本体时自动获取最新安装的APP自动执行（按「单个/批次」两个勾选，需求①）
             try {
                 ModAuto.onBootCheck(this)
+            } catch (t: Throwable) {
+            }
+            // m4：保活开着就把双前台服务拉起来（装好/升级后无需手动开关一次）
+            try {
+                if (Prefs.keepOn(this) && !Keep.aliveA && !Keep.aliveB) Keep.start(this)
             } catch (t: Throwable) {
             }
             main.post {
@@ -450,7 +466,7 @@ class MainActivity : Activity() {
             } catch (t: Throwable) {
             }
             val fresh = ModAuto.freshApps(this, forAuth = true)
-            val acted = ModAuto.autoGrant(this, fresh)
+            val acted = ModAuto.grantList(this, fresh)
             if (!acted) {
                 main.post {
                     pickApp("选择要「一键直写」的应用") { doGrantAll(it) }
@@ -685,7 +701,8 @@ class MainActivity : Activity() {
         if (Prefs.appsRecentFirst(this)) data = data.sortedByDescending { it.firstInstallTime }   // m1②：最新安装置顶
         ad.submit(data)
         rebuildHist()
-        rebuildStrip()
+        // m4：最近安装优先不是字母序，索引条显示错误位置——直接隐藏
+        if (Prefs.appsRecentFirst(this)) stripHolder?.removeAllViews() else rebuildStrip()
     }
 
     /** m1②：搜索历史 chips（搜索词为空时显示，点按回填搜索框） */
@@ -858,6 +875,20 @@ class MainActivity : Activity() {
             setPadding(px(12f), px(9f), px(12f), px(9f))
         }
         c2.add(input, 8f)
+        // m4 轮椅模式：配对码由本应用无障碍自动读，两击完成（轮椅按钮 + 系统里点一下「使用配对码配对设备」）
+        val rWheel = box(false)
+        rWheel.setPadding(0, px(8f), 0, 0)
+        rWheel.addView(
+            btn("🦼 轮椅模式 · 两击配对", true) { wheelStart() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        c2.addView(rWheel)
+        c2.addView(
+            tv(
+                "轮椅模式：无障碍读屏幕里的 6 位配对码自动配对——不用分屏、不用背码。第一击这里（跳到开发者选项），第二击点系统里的「使用配对码配对设备」，剩下的自动。无障碍监听没开时会先引导开启。",
+                10.5f, R.color.fg_2
+            ).apply { setPadding(0, px(5f), 0, 0) }
+        )
         // v1.23：配对辅助三连——上通知栏填码 / 撤通知 / 分屏看码
         val rPair = LinearLayout(this)
         rPair.orientation = LinearLayout.HORIZONTAL
@@ -1065,6 +1096,72 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- m4 轮椅模式（配对辅助） ----------
+
+    /** 轮椅模式入口：无障碍没绑先想办法开（有通道→静默开；没通道→手动引导），开了就武装并跳设置 */
+    private fun wheelStart() {
+        if (!Adb.supported()) {
+            toast("需要 Android 11 及以上")
+            return
+        }
+        if (!A11yTools.boundBySystem(this)) {
+            runBg {
+                val st = Priv.status(this)
+                if (st.shizukuPerm || Adb.connected || ShellDaemon.cached() || st.root) {
+                    A11yTools.ensureWatcher(this)   // 有通道：静默把监听服务写开
+                    Thread.sleep(1500)
+                    main.post {
+                        if (A11yTools.boundBySystem(this)) wheelArm()
+                        else wheelGuide("已尝试静默开启，但还没绑上（可能受 HyperOS「受限设置」拦截）——手动开一次：")
+                    }
+                } else {
+                    main.post { wheelGuide("现在没有可用通道，没法静默开启，需要手动开一次（只需一次）：") }
+                }
+            }
+        } else wheelArm()
+    }
+
+    private fun wheelArm() {
+        Wheel.arm(this)
+        toast("轮椅模式已武装（120 秒内有效）：去开发者选项点「使用配对码配对设备」，码我自己读")
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (t: Throwable) {
+            toast("打不开开发者选项，请手动前往：设置 → 开发者选项 → 无线调试")
+        }
+    }
+
+    private fun wheelGuide(reason: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("轮椅模式需要本应用的无障碍")
+            .setMessage(
+                reason + "\n\n" +
+                        "1. 长按本应用图标 → 应用信息\n" +
+                        "2. HyperOS 提示「受限设置」时：先解除（安装来源限制，解除后才能开无障碍）\n" +
+                        "3. 进「无障碍」→ 找到「光 · 实验室」→ 开启监听服务\n\n" +
+                        "开好后再点「🦼 轮椅模式」。之后监听服务由通道/保活自动维持，不再需要重复这一步。"
+            )
+            .setPositiveButton("去应用详情") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + packageName)
+                        )
+                    )
+                } catch (t: Throwable) {
+                }
+            }
+            .setNeutralButton("去无障碍设置") { _, _ ->
+                try {
+                    startActivity(Intent("android.settings.ACCESSIBILITY_SETTINGS"))
+                } catch (t: Throwable) {
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun launchShizukuManager() {
         for (p in SHIZUKU_PKGS) {
             val i = try {
@@ -1211,6 +1308,54 @@ class MainActivity : Activity() {
             ).apply { setPadding(0, px(6f), 0, 0) }
         )
         root.add(cAu, 12f)
+
+        // m4 保活：双前台服务互拉 + 开机/心跳/静态广播兑底（通知渠道静默）——也可给授权和停止用
+        val cKeep = card()
+        cKeep.addView(tv("保活 · 后台常驻", 15f, R.color.fg_0, true))
+        cKeep.addView(
+            tv(
+                "双前台服务互拉 + 开机/心跳闹钟/静态广播四重兑底，通知走静默渠道（不响不弹）。新装应用的自动强停/自动授权也会在后台照常执行（这就是给授权和停止用的那条腿）。MIUI/HyperOS 建议顺手在安全中心允许本应用「自启动」，系统级省电策略仍是最终裁判。",
+                11f, R.color.fg_2
+            ).apply { setPadding(0, px(6f), 0, px(8f)) }
+        )
+        val keepState = tv(
+            "服务：" + (if (Keep.aliveA || Keep.aliveB) "运行中（A/B 双值守）" else "未运行"),
+            11f, if (Keep.aliveA || Keep.aliveB) R.color.ok_green else R.color.fg_2
+        )
+        val swKeep = Switch(this)
+        swKeep.text = "保活开关"
+        swKeep.textSize = 13f
+        swKeep.setTextColor(col(R.color.fg_0))
+        swKeep.isChecked = Prefs.keepOn(this)
+        swKeep.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
+        swKeep.setOnCheckedChangeListener { _, b ->
+            Prefs.setKeepOn(this, b)
+            if (b) Keep.start(this) else Keep.stop(this)
+            keepState.text = if (b) "服务：启动中…" else "服务：已停止"
+            keepState.setTextColor(col(if (b) R.color.warn_amber else R.color.fg_2))
+        }
+        cKeep.addView(swKeep)
+        keepState.setPadding(0, px(6f), 0, 0)
+        cKeep.addView(keepState)
+        val minChip = pill("心跳间隔：" + Prefs.keepMin(this) + " 分钟", R.color.fg_1)
+        minChip.isClickable = true
+        minChip.setPadding(px(12f), px(6f), px(12f), px(6f))
+        minChip.setOnClickListener {
+            val next = when (Prefs.keepMin(this)) {
+                15 -> 30
+                30 -> 60
+                else -> 15
+            }
+            Prefs.setKeepMin(this, next)
+            minChip.text = "心跳间隔：" + next + " 分钟"
+            if (Prefs.keepOn(this)) Keep.schedule(this)
+            toast("心跳间隔已设为 " + next + " 分钟")
+        }
+        val minRow = box(false)
+        minRow.setPadding(0, px(8f), 0, 0)
+        minRow.addView(minChip)
+        cKeep.addView(minRow)
+        root.add(cKeep, 12f)
 
         // v1.23：语言（简体 / 繁體 / English / 跟随系统）
         val cLang = card()
@@ -1434,10 +1579,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun after(r: Priv.R, label: String, script: String? = null) {
+    private fun after(r: Priv.R, label: String, script: String? = null, pkg: String? = null) {
         Log.add("" + label + " → " + (if (r.ok) "ok" else "fail") + "（" + r.chan.title + "）")
         main.post {
-            report(label, r, script)
+            report(label, r, script, pkg)
             refreshChip()
         }
     }
@@ -1450,7 +1595,26 @@ class MainActivity : Activity() {
                 return@runBg
             }
             val script = Ops.grantScript(this, t, false) ?: return@runBg
-            after(Priv.exec(this, script, 90_000), "全部权限 · " + e.label, script)
+            var r = Priv.exec(this, script, 90_000)
+            // m4：AppOp 被 ROM 拒 && 有 root → 换 root 通道把被拒的补写一遍（shell 被拒的 op，root 常能过）
+            try {
+                val bad = Ops.parse(r.out).filter { it.group == "op" && it.state != St.OK }.map { it.key }
+                if (bad.isNotEmpty() && Priv.probeRoot()) {
+                    val sb = StringBuilder(r.out)
+                    var fixed = 0
+                    for (op in bad) {
+                        val rr = Ops.run(this, "appops", e.pkg, op, Priv.Kind.ROOT)
+                        sb.append(rr.out)
+                        if (Ops.parse(rr.out).any { it.group == "op" && it.state == St.OK }) fixed++
+                    }
+                    if (fixed > 0) {
+                        sb.append("R|sys|Root 补写|ok|已用 Root 通道补写 " + fixed + " 项被拒 AppOps\n")
+                        r = Priv.R(r.ok, sb.toString(), Priv.Kind.ROOT)
+                    }
+                }
+            } catch (t: Throwable) {
+            }
+            after(r, "全部权限 · " + e.label, script, e.pkg)
         }
     }
 

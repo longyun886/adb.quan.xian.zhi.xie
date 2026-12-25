@@ -7,12 +7,17 @@ import android.content.pm.ServiceInfo
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * 应用预设 · 无障碍静默授权（上游 v1.13 功能，从 v1.60 release 反向重建）
  *
  * WATCHER 是本应用自己伪装成系统 SelectToSpeak 的无障碍监听服务：
  * 它只在「别的应用回前台」时被系统回调，然后经当前通道把映射的服务静默写进 secure settings。
+ *
+ * m4：这个服务同时是「轮椅模式」的腿——
+ * 无障碍读得到屏幕内容，所以系统「使用配对码配对设备」弹窗里的 6 位码
+ * 由它来读，读完直接走 Adb.pair 自动配对（见 [Wheel]）。
  */
 object A11yTools {
 
@@ -68,8 +73,122 @@ object A11yTools {
 }
 
 /**
- * 监听服务本体：只看 TYPE_WINDOW_STATE_CHANGED 的前台包名变化；
- * 命中映射（包名 → 无障碍服务类名）且该服务尚未启用时，经通道静默写开。
+ * m4 · 轮椅模式（配对辅助）：
+ *
+ * 之前的无线调试配对要「分屏」或「背下 6 位码再切回来填」；
+ * 轮椅模式让本应用的无障碍监听服务替你干这两步：
+ *   第一击：点「🦼 轮椅模式」——武装 120 秒，自动跳开发者选项；
+ *   第二击：点系统里的「使用配对码配对设备」——弹窗一出现，
+ *           配对码被无障碍读到，自动走 Adb.pair 完成配对。
+ * （若监听服务够快，连第二击都能替你点。）
+ *
+ * 这也是「Shizuku ↔ 无障碍」回环的右半边：
+ * 无障碍辅助拿到 ADB 通道 → 通道静默开无障碍（应用预设）→ 循环成立。
+ */
+object Wheel {
+
+    private const val WINDOW_MS = 120_000L
+    @Volatile private var busy = false
+    @Volatile private var clicked = false
+
+    fun arm(ctx: Context) {
+        busy = false
+        clicked = false
+        Prefs.setWheelUntil(ctx, System.currentTimeMillis() + WINDOW_MS)
+    }
+
+    fun armed(ctx: Context): Boolean = Prefs.wheelUntil(ctx) > System.currentTimeMillis()
+
+    fun disarm(ctx: Context) = Prefs.setWheelUntil(ctx, 0L)
+
+    /**
+     * com.android.settings 的窗口事件到了：先找 6 位配对码；找不到就找
+     * 「使用配对码配对设备」按钮替用户点。必须在 armed 状态才会动手。
+     */
+    fun onSettings(svc: AccessibilityService, event: AccessibilityEvent) {
+        if (busy) return
+        val root = try {
+            svc.rootInActiveWindow
+        } catch (t: Throwable) {
+            null
+        } ?: return
+
+        // 1) 配对码弹窗：全树收文本，找「去掉空格后恰好 6 位数字」的那个节点
+        val texts = ArrayList<CharSequence>()
+        walk(root, texts, 0)
+        for (t in texts) {
+            val code = codeOf(t) ?: continue
+            busy = true
+            disarm(svc)
+            Log.add("轮椅模式：读到配对码，自动配对中…")
+            val ctx = svc.applicationContext
+            Thread {
+                val msg = Adb.pair(ctx, code)
+                Log.add("轮椅配对：$msg")
+                if (Adb.connected) {
+                    PairNotify.show(ctx, "配对成功", "两击完成 · 已连接 adbd（无线 ADB 通道可用）")
+                } else {
+                    PairNotify.show(ctx, "配对失败", msg)
+                }
+                busy = false
+            }.start()
+            return
+        }
+
+        // 2) 还在无线调试页：找「使用配对码配对设备」按钮，替用户点（只点一次）
+        if (!clicked) {
+            val node = findClickable(root, listOf("使用配对码", "配对码配对", "Pair device with pairing code", "pairing code"))
+            if (node != null) {
+                clicked = true
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Log.add("轮椅模式：已代点「使用配对码配对设备」")
+            }
+        }
+    }
+
+    /** "123 456"/"123456" 都认；端口（5 位）、IP、含汉字/字母的一律不算 */
+    private fun codeOf(cs: CharSequence?): String? {
+        if (cs.isNullOrEmpty()) return null
+        val t = cs.toString().replace(" ", "").replace("\u00A0", "").replace("-", "")
+        if (t.length == 6 && t.all { it in '0'..'9' }) return t
+        return null
+    }
+
+    private fun walk(n: AccessibilityNodeInfo?, out: ArrayList<CharSequence>, depth: Int) {
+        if (n == null || depth > 22 || out.size > 240) return
+        try {
+            n.text?.let { out.add(it) }
+            n.contentDescription?.let { out.add(it) }
+        } catch (t: Throwable) {
+            return
+        }
+        for (i in 0 until n.childCount) {
+            try {
+                walk(n.getChild(i), out, depth + 1)
+            } catch (t: Throwable) {
+            }
+        }
+    }
+
+    private fun findClickable(n: AccessibilityNodeInfo?, keys: List<String>): AccessibilityNodeInfo? {
+        if (n == null) return null
+        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
+        if (n.isClickable && keys.any { txt.contains(it, true) }) return n
+        for (i in 0 until n.childCount) {
+            try {
+                findClickable(n.getChild(i), keys)?.let { return it }
+            } catch (t: Throwable) {
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * 监听服务本体：
+ *  · m4 轮椅模式：armed 时截获 com.android.settings 的窗口事件，读配对码 / 代点配对按钮；
+ *  · 其余时间只看 TYPE_WINDOW_STATE_CHANGED 的前台包名变化；
+ *    命中映射（包名 → 无障碍服务类名）且该服务尚未启用时，经通道静默写开。
  * （open：伪装壳子类 SelectToSpeakService 要继承它）
  */
 open class GuangA11yService : AccessibilityService() {
@@ -86,7 +205,16 @@ open class GuangA11yService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val type = event.eventType
+        // m4 轮椅模式：配对辅助（窗口状态 + 窗口内容两种事件都吃，免得弹窗内容迟到）
+        if (Wheel.armed(this) && pkg == "com.android.settings") {
+            try {
+                Wheel.onSettings(this, event)
+            } catch (t: Throwable) {
+            }
+            if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        }
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (pkg == packageName || pkg == lastPkg) return
         lastPkg = pkg
         android.util.Log.i("GuangLab", "fg=$pkg")

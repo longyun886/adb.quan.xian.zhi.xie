@@ -251,7 +251,7 @@ class DetailActivity : Activity() {
             val r = Priv.exec(this, script, 90_000)
             Log.add((if (revoke) "撤销全部 " else "全部授权 ") + pkg + " → " + if (r.ok) "ok" else "fail")
             main.post {
-                report(if (revoke) "撤销全部" else "全部授权", r, script)
+                report(if (revoke) "撤销全部" else "全部授权", r, script, pkg)
                 fill()
             }
         }

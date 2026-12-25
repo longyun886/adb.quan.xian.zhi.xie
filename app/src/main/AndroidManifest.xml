@@ -12,6 +12,13 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- m4 保活：双前台服务互拉 + 开机/心跳/静态广播兑底 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- m4：保活/配对进度通知（Android 13+ 运行时，首启请求一次，通道可用时也静默自授） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- m3 根因修复（对齐原版）：缺这条，Shizuku 服务端不认本包，
          checkSelfPermission() 永远 DENIED、requestPermission() 弹不出授权框 → 徽章常年红 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
@@ -88,6 +95,38 @@
         <receiver
             android:name=".PairReceiver"
             android:exported="false" />
+
+        <!-- m4 保活：双前台服务（specialUse，静默渠道） -->
+        <service
+            android:name=".KeepServiceA"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keepalive: 后台自动强停/授权与新装应用监听，通知静默" />
+        </service>
+        <service
+            android:name=".KeepServiceB"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keepalive: 通道与无障碍监听维持，通知静默" />
+        </service>
+
+        <!-- m4 保活：开机 / 自身升级 / 新装应用（PACKAGE_*）/ 心跳闹钟 -->
+        <receiver
+            android:name=".KeepReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

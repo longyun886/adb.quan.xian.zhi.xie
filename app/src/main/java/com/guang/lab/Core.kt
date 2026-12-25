@@ -321,4 +321,18 @@ object Prefs {
     /** 自动授权与强停的水位线各用各的，互不干扰 */
     fun auBaseline(ctx: Context): Long = sp(ctx).getLong("au_baseline", 0L)
     fun setAuBaseline(ctx: Context, v: Long) = sp(ctx).edit().putLong("au_baseline", v).apply()
+
+    // ---------- m4：轮椅模式 / 保活 ----------
+
+    /** 轮椅模式武装截止时刻（毫秒）；过期自动解除 */
+    fun wheelUntil(ctx: Context): Long = sp(ctx).getLong("wheel_until", 0L)
+    fun setWheelUntil(ctx: Context, v: Long) = sp(ctx).edit().putLong("wheel_until", v).apply()
+
+    /** 保活总开关（默认开：双前台互拉 + 开机/心跳兜底，通知静默） */
+    fun keepOn(ctx: Context): Boolean = sp(ctx).getBoolean("keep_on", true)
+    fun setKeepOn(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("keep_on", v).apply()
+
+    /** 心跳间隔（分钟） */
+    fun keepMin(ctx: Context): Int = sp(ctx).getInt("keep_min", 15)
+    fun setKeepMin(ctx: Context, v: Int) = sp(ctx).edit().putInt("keep_min", v).apply()
 }

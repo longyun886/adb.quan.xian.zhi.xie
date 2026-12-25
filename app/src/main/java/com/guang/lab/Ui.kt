@@ -184,8 +184,8 @@ fun Activity.ask(title: String, hint: String, onOk: (String) -> Unit) {
         .show()
 }
 
-/** 结果对话框：分组打勾/打叉，附「复制脚本」 */
-fun Activity.report(title: String, r: Priv.R, script: String? = null) {
+/** 结果对话框：分组打勾/打叉，附「复制脚本」；m4：被拒 AppOp 附「去系统设置」直达对应开关页 */
+fun Activity.report(title: String, r: Priv.R, script: String? = null, targetPkg: String? = null) {
     val titleT = Lang.t(this, title)
     val items = Ops.parse(r.out)
     if (items.isEmpty()) {
@@ -247,7 +247,50 @@ fun Activity.report(title: String, r: Priv.R, script: String? = null) {
         .setMessage(sb)
         .setPositiveButton("知道了", null)
     if (script != null) b.setNeutralButton("复制脚本") { _, _ -> copyText(script) }
+    // m4④：AppOp 被 ROM 拒 → 一键跳系统设置对应的开关页（不认 shell 的 ROM 就把路铺到门口）
+    val tp = targetPkg
+    val badOps = if (tp != null) items.filter { it.group == "op" && it.state != St.OK }.map { it.key }.distinct() else emptyList()
+    if (tp != null && badOps.isNotEmpty()) {
+        b.setNegativeButton("去系统设置") { _, _ ->
+            android.app.AlertDialog.Builder(this)
+                .setTitle("被拒的 AppOp · 去系统设置开")
+                .setItems(badOps.toTypedArray()) { _, i ->
+                    try {
+                        startActivity(opSettingsIntent(badOps[i], tp))
+                    } catch (t: Throwable) {
+                        toast("打不开对应设置页，去应用详情看看")
+                        try {
+                            startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:" + tp)
+                                )
+                            )
+                        } catch (t2: Throwable) {
+                        }
+                    }
+                }
+                .setPositiveButton("关闭", null)
+                .show()
+        }
+    }
     b.show()
+}
+
+/** m4④：把被拒的 AppOp 映射到系统设置里对应的开关页（直达目标应用） */
+fun opSettingsIntent(op: String, pkg: String): android.content.Intent {
+        val pkgUri = android.net.Uri.parse("package:" + pkg)
+    return when (op) {
+        "SYSTEM_ALERT_WINDOW" -> android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
+        "WRITE_SETTINGS" -> android.content.Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS, pkgUri)
+        "GET_USAGE_STATS" -> android.content.Intent("android.settings.USAGE_ACCESS_SETTINGS")
+        "MANAGE_EXTERNAL_STORAGE" -> android.content.Intent("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION", pkgUri)
+        "REQUEST_INSTALL_PACKAGES" -> android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
+        "POST_NOTIFICATION" -> android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg)
+        "ACCESS_NOTIFICATIONS" -> android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        else -> android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+    }
 }
 
 // ---------- 选应用 ----------
@@ -437,6 +480,8 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
 
     fun rebuildStrip() {
         stripHolder.removeAllViews()
+        // m4：「最近安装优先」不是字母序，索引条位置是错的——隐藏，切回名称排序才显示
+        if (recentFirst) return
         val secs = adapter.sections()
         if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list) { rebuildStrip() })
     }

@@ -36,14 +36,26 @@ else
   echo "R|shizuku|Shizuku 授权|skip|目标应用未声明 Shizuku 权限（或未装 Shizuku）"
 fi
 
-# 2) AppOps 直写：写完立刻 appops get 回读
+# 2) AppOps 直写：两条命令都写（部分 ROM 只有 cmd appops 生效），写完回读
 s() {
-  o=$(appops set "$P" "$1" allow 2>&1)
-  v=$(appops get "$P" "$1" 2>/dev/null | head -n 1)
-  case "$v" in
-    *allow*) echo "R|op|$1|ok|" ;;
-    *) echo "R|op|$1|skip|该 ROM 不接受这个 AppOp 写入" ;;
-  esac
+  appops set "$P" "$1" allow >/dev/null 2>&1
+  cmd appops set "$P" "$1" allow >/dev/null 2>&1
+  # 回读重试（EMUI 异步 / 部分 ROM 写入有延迟）：最多 3 次
+  i=0
+  ok=""
+  while [ $i -lt 3 ]; do
+    v=$(appops get "$P" "$1" 2>/dev/null | head -n 1)
+    case "$v" in
+      *allow*|*foreground*|*trusted*) ok=x; break ;;
+    esac
+    i=$((i + 1))
+    sleep 0.3 2>/dev/null
+  done
+  if [ -n "$ok" ]; then
+    echo "R|op|$1|ok|"
+  else
+    echo "R|op|$1|skip|该 ROM 不接受这个 AppOp 写入（appops/cmd appops 均试过）；报告里可一键「去系统设置」开"
+  fi
 }
 __OPS__
 

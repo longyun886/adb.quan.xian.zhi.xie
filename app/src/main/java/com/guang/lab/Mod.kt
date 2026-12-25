@@ -1,13 +1,14 @@
 package com.guang.lab
 
-import android.app.AlertDialog
 import android.content.Context
-import android.content.res.ColorStateList
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.SeekBar
+import android.widget.PopupWindow
+import android.widget.TextView
 import android.widget.Toast
 
 /**
@@ -202,14 +203,18 @@ object ModHint {
     }
 }
 
-// ---------- ② 字母数字索引（m3 拼音归组；m4 数字/符号开头归末尾「#」段，有才显示） ----------
+// ---------- ② 字母数字索引（m3 拼音归组；m4 数字/符号开头归末尾「#」段；m5 自适应手势） ----------
 
 /**
  * 右侧字母索引条：只列当前数据里实际出现的首字母，点字母直达该字母段的第一条。
  * m3 对齐原版：汉字经 Py 查表取拼音首字母（「微」→W）。
  * m4：取不到 A-Z 的（数字 / 符号 / 其他文字开头）统一落到末尾「#」段——
- *     这一段只在列表里真有这类应用时才出现，不再"隔一个 #"，也不丢下任何应用。
- * 字号由 Prefs.idxSize 驱动（7..30f），设置页拨块或长按索引条可调，拖动即时生效。
+ *     这一段只在列表里真有这类应用时才出现，不丢下任何应用。
+ * m5 自适应手势（替代 m4 的弹窗横条）：长按索引条直接进入调整态，
+ *   · 上下滑 = 缩放（7–30f），拖动实时生效；
+ *   · 缩放顶格后继续同向滑 = 整条上下平移——放大到超出屏幕的部分也能拨回来点到；
+ *   · 松手持久化（字号 + 位置），下次进列表原样还原。
+ * 字号也可在设置页滑块调（7..30f），两处同步。
  */
 fun Context.indexStrip(
     sections: List<Pair<String, Int>>,
@@ -224,49 +229,7 @@ fun Context.indexStrip(
     }
     col.setPadding(px(2f), px(4f), px(2f), px(4f))
     val fs = Prefs.idxSize(this)
-
-    // m3：长按（条或任意字母）→ 大小拨块，拖动即时生效
-    // m4：滑块触控目标加大（40dp）+ 实时预览行，就是一块真正的「自适应滑块」
-    val longAdj = View.OnLongClickListener {
-        val sb = SeekBar(this)
-        sb.max = 23
-        sb.progress = Prefs.idxSize(this) - 7
-        sb.minHeight = px(40f)
-        sb.thumbTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        sb.progressTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        val prev = tv("A B C W X #", Prefs.idxSize(this).toFloat(), R.color.accent_purple, bold = true)
-        prev.gravity = Gravity.CENTER
-        val cur = tv("当前 " + Prefs.idxSize(this) + "f（7–30）", 12f, R.color.fg_1)
-        cur.gravity = Gravity.CENTER
-        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                val v = (p + 7).coerceIn(7, 30)
-                Prefs.setIdxSize(this@indexStrip, v)
-                cur.text = "当前 " + v + "f（7–30）"
-                prev.textSize = v.toFloat()
-                onAdjusted?.invoke()
-            }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
-        })
-        val wrap = box(true)
-        wrap.setPadding(px(18f), px(12f), px(18f), px(6f))
-        wrap.addView(prev)
-        wrap.addView(cur)
-        wrap.addView(sb)
-        wrap.addView(
-            tv("拖动即时生效；「#」段收纳数字/符号开头应用", 10.5f, R.color.fg_2).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, px(6f), 0, 0)
-            }
-        )
-        AlertDialog.Builder(this, R.style.AppDialog)
-            .setTitle("索引字母大小")
-            .setView(wrap)
-            .setPositiveButton("好", null)
-            .show()
-        true
-    }
+    val adj = IdxAdjust(this, col, onAdjusted)
 
     for ((letter, pos) in sections) {
         val t = tv(letter, fs.toFloat(), R.color.accent_purple, bold = true)
@@ -275,14 +238,151 @@ fun Context.indexStrip(
         t.minHeight = px(fs * 1.15f)
         t.setPadding(0, px(fs * 0.12f), 0, px(fs * 0.12f))
         t.isClickable = true
-        t.isLongClickable = true
         t.setOnClickListener { list.setSelection(pos) }
-        t.setOnLongClickListener(longAdj)
+        t.isLongClickable = true
+        t.setOnLongClickListener(adj)
+        t.setOnTouchListener(adj)
         col.addView(t)
     }
     col.isLongClickable = true
-    col.setOnLongClickListener(longAdj)
+    col.setOnLongClickListener(adj)
+    col.setOnTouchListener(adj)
+    // m5：还原上次拨到的位置（0.1dp 单位）
+    col.translationY = px(Prefs.idxOff(this) / 10f).toFloat()
     return col
+}
+
+/**
+ * m5：索引条自适应手势处理器（长按进入调整态：上下滑=缩放，顶格后=拨动平移）。
+ * 同时挂 OnLongClickListener 与 OnTouchListener：长按 armed 之后由 onTouch 接管 MOVE；
+ * 未 armed 的一切事件原样放行（点字母跳转照旧）。缩放实时改条上字母，平移超出部分松手持久化。
+ */
+class IdxAdjust(
+    private val ctx: Context,
+    private val col: LinearLayout,
+    private val onAdjusted: (() -> Unit)?
+) : View.OnLongClickListener, View.OnTouchListener {
+
+    private var armed = false
+    private var downY = 0f
+    private var startSize = 11
+    private var startOff = 0f
+    private var moved = false
+    private var hint: PopupWindow? = null
+    private var hintText: TextView? = null
+
+    override fun onLongClick(v: View?): Boolean {
+        armed = true
+        moved = false
+        downY = 0f
+        startSize = Prefs.idxSize(ctx)
+        startOff = ctx.px(Prefs.idxOff(ctx) / 10f).toFloat()
+        showHint("上下滑缩放 " + startSize + "f（7–30）· 顶格后继续滑=挪位置")
+        try {
+            v?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        } catch (t: Throwable) {
+        }
+        return true
+    }
+
+    override fun onTouch(v: View?, ev: MotionEvent): Boolean {
+        if (!armed) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (downY == 0f) downY = ev.rawY
+                val dy = ev.rawY - downY
+                if (Math.abs(dy) > ctx.px(4f)) moved = true
+                apply(dy)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val wasMoved = moved
+                armed = false
+                dismissHint()
+                if (wasMoved) onAdjusted?.invoke()
+                return wasMoved
+            }
+        }
+        return false
+    }
+
+    /** 一段位移 = 先吃字号；字号顶格后的剩余全部进平移量 */
+    private fun apply(totalDy: Float) {
+        var rest = totalDy
+        val want = (startSize + (rest / ctx.px(6f)).toInt()).coerceIn(7, 30)
+        rest -= (want - startSize) * ctx.px(6f)
+        if (want != Prefs.idxSize(ctx)) {
+            Prefs.setIdxSize(ctx, want)
+            resize(want)
+            updateHint(
+                if (want == 7 || want == 30) "字号 " + want + "f 已顶格 · 继续滑=上下挪位置"
+                else "缩放 " + want + "f（7–30）"
+            )
+        }
+        val maxPan = panLimit()
+        if (maxPan <= 0f) return
+        val off = (startOff + rest).coerceIn(-maxPan, maxPan)
+        if (off != col.translationY) {
+            col.translationY = off
+            Prefs.setIdxOff(ctx, (off / ctx.resources.displayMetrics.density * 10).toInt())
+            moved = true
+            updateHint("已挪位置（字号 " + Prefs.idxSize(ctx) + "f）· 松手生效")
+        }
+    }
+
+    /** 条子高出父容器多少就能往两边拨多少（条子垂直居中，溢出上下对称） */
+    private fun panLimit(): Float {
+        val ph = (col.parent as? View)?.height ?: 0
+        val ch = col.height
+        return if (ph > 0 && ch > ph) (ch - ph) / 2f else 0f
+    }
+
+    private fun resize(fs: Int) {
+        for (i in 0 until col.childCount) {
+            val c = col.getChildAt(i) as? TextView ?: continue
+            c.textSize = fs.toFloat()
+            c.minWidth = ctx.px(fs * 1.5f)
+            c.minHeight = ctx.px(fs * 1.15f)
+            c.setPadding(0, ctx.px(fs * 0.12f), 0, ctx.px(fs * 0.12f))
+        }
+        col.requestLayout()
+    }
+
+    private fun showHint(s: String) {
+        if (hint == null) {
+            val t = TextView(ctx).apply {
+                textSize = 11f
+                setTextColor(ctx.col(R.color.bg_0))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = ctx.px(10f).toFloat()
+                    setColor(ctx.col(R.color.accent_purple))
+                }
+                setPadding(ctx.px(12f), ctx.px(7f), ctx.px(12f), ctx.px(7f))
+            }
+            hintText = t
+            hint = PopupWindow(t, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false)
+        }
+        hintText?.text = s
+        try {
+            hint?.showAtLocation(col, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, ctx.px(28f))
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun updateHint(s: String) {
+        try {
+            hintText?.text = s
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun dismissHint() {
+        try {
+            hint?.dismiss()
+        } catch (t: Throwable) {
+        }
+        hint = null
+    }
 }
 
 /**

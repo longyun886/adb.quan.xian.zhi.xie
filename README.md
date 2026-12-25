@@ -104,6 +104,34 @@ bash test/run.sh
 
 ## 更新记录
 
+### 模组版 m 系列（guanglab-mod 分支）
+
+#### 1.60-m5
+
+- **配对崩溃根因修复**：libadb-android 配对要反射平台隐藏接口 `Conscrypt.exportKeyingMaterial`（com.android.org.conscrypt 在隐藏 API 黑名单域），m4 真机报 `NoSuchMethodException`。m5 起进程早期经 [LSPosed HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass)（Maven Central 6.1）调 `VMRuntime.setHiddenApiExemptions` 全量解封，`Adb.pair/connect` 前再兜底一次
+- **轮椅模式直达无线调试**：第一击 / 「立即配对」没填码时，先试 `SubSettings + :settings:fragment`（多数 ROM 直接落到无线调试页），失败退开发者选项；armed 状态的无障碍会把「无线调试」开关代开、代点进入开关页、再代点「使用配对码配对设备」，全链收敛（每目标 6 秒节流）
+- **索引条恒显**：m4 在「最近安装」排序下整条隐藏（真机反馈“首页索引不见了”），m5 两种排序都显示，位置按当前顺序取首现段位，跳得准
+- **索引条自适应手势**（替代 m4 弹窗横条）：长按索引条直接进入调整态——上下滑=缩放（7–30f 实时生效）；缩放顶格后继续滑=整条上下平移，放大超出屏幕的部分也能拨回来点到；松手持久化字号+位置
+- **设置页开关整行可点**：`android.widget.Switch` 只有右侧拨片响应点击，点文字没反应（“自动授权开关无法关闭”的根因）——全部 7 处开关改成整行点击切换
+- **Stellar 授权页兜底**：专用 action 打不开时直接打开 Stellar 主界面人肉一步到位
+- 编译链上云：`.github/workflows/build.yml`（推分支出 APK 构件；推 `v*` tag 自动建 Release）
+
+#### 1.60-m4
+
+轮椅模式两击配对 · 索引数字/符号开头归末尾「#」段（有才显示）· AppOp 拒写三连处置（`appops`/`cmd appops` 重试链 + 报告一键去系统设置 + Root 补写）· 保活（双前台服务互拉 + 开机/心跳/静态广播兜底 + 静默渠道，新装强停/授权后台化）· POST_NOTIFICATIONS 自请求
+
+#### 1.60-m3
+
+Shizuku 授权根因修复（API_V23 + Provider 保护权限）· 徽章红绿对齐原版 · 去开屏读秒/推广 · 字母索引拼音归组 · 索引大小拨块（7–30f）
+
+#### 1.60-m2
+
+原版 v1.60 未推码功能全量回移 · 新装应用自动授权（单个/批次）· 字母索引根治并放大 · Shizuku binder 迟到重试
+
+#### 1.60-m1
+
+新装自动化 / 列表刷新置顶索引历史 / 记录持久化 / ROM 拒写提示 / 无障碍兜底
+
 ### v1.42
 
 - **守护进程启动脚本重做**：用 pm path 解析真实 APK 路径（失败写日志退出）、进程名固定 --nice-name=guang-daemon、日志统一 /data/local/tmp/guang-daemon.log\n- 界面文案无新增或删减；四通道与 1.40 的冻结 / 解冻修复保持一致

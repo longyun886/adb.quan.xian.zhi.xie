@@ -89,11 +89,12 @@ object Wheel {
 
     private const val WINDOW_MS = 120_000L
     @Volatile private var busy = false
-    @Volatile private var clicked = false
+    /** m5：每个代点目标的上次点击时刻（毫秒）——事件流驱动 + 6 秒节流，防抖防连点 */
+    private val lastClick = HashMap<String, Long>()
 
     fun arm(ctx: Context) {
         busy = false
-        clicked = false
+        lastClick.clear()
         Prefs.setWheelUntil(ctx, System.currentTimeMillis() + WINDOW_MS)
     }
 
@@ -102,8 +103,12 @@ object Wheel {
     fun disarm(ctx: Context) = Prefs.setWheelUntil(ctx, 0L)
 
     /**
-     * com.android.settings 的窗口事件到了：先找 6 位配对码；找不到就找
-     * 「使用配对码配对设备」按钮替用户点。必须在 armed 状态才会动手。
+     * com.android.settings 的窗口事件到了。四步自动化链，能走几步走几步：
+     *   1) 配对码弹窗：读到 6 位码 → 直接配对（终极目标）；
+     *   2) 「使用配对码配对设备」按钮：代点（无线调试详情页上）；
+     *   3) 「无线调试」总开关：没开就代开（开发者选项页 / 详情页都适用）；
+     *   4) 开发者选项页的「无线调试」行：代点进入详情页。
+     * 必须在 armed 状态才会动手；每个目标 6 秒节流，事件到了重试，120 秒内收敛。
      */
     fun onSettings(svc: AccessibilityService, event: AccessibilityEvent) {
         if (busy) return
@@ -135,15 +140,45 @@ object Wheel {
             return
         }
 
-        // 2) 还在无线调试页：找「使用配对码配对设备」按钮，替用户点（只点一次）
-        if (!clicked) {
+        // 2) 无线调试详情页上的「使用配对码配对设备」：代点（原 m4 逻辑，改为节流重试）
+        if (throttle("pairbtn")) {
             val node = findClickable(root, listOf("使用配对码", "配对码配对", "Pair device with pairing code", "pairing code"))
             if (node != null) {
-                clicked = true
+                mark("pairbtn")
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Log.add("轮椅模式：已代点「使用配对码配对设备」")
+                return
             }
         }
+
+        // 3) 「无线调试」总开关：在开关页/开发者选项页上，没开就替用户打开
+        if (throttle("wdswitch")) {
+            val sw = findSwitch(root, listOf("无线调试", "Wireless debugging", "ADB 无线调试", "无线调试"))
+            if (sw != null && !sw.isChecked) {
+                mark("wdswitch")
+                sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Log.add("轮椅模式：已代开「无线调试」开关")
+                return
+            }
+        }
+
+        // 4) 还在开发者选项页：代点「无线调试」行进详情页（树里有配对码入口说明已在详情页，别点行）
+        if (throttle("wdrow") && !hasPairEntry(root)) {
+            val node = findClickable(root, listOf("无线调试", "Wireless debugging"))
+            if (node != null) {
+                mark("wdrow")
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                Log.add("轮椅模式：已代点「无线调试」进入开关页")
+            }
+        }
+    }
+
+    /** 节流窗口内未点过才允许尝试（点击成功才 mark） */
+    private fun throttle(tag: String, ms: Long = 6_000): Boolean =
+        System.currentTimeMillis() - (lastClick[tag] ?: 0L) >= ms
+
+    private fun mark(tag: String) {
+        lastClick[tag] = System.currentTimeMillis()
     }
 
     /** "123 456"/"123456" 都认；端口（5 位）、IP、含汉字/字母的一律不算 */
@@ -181,6 +216,42 @@ object Wheel {
             }
         }
         return null
+    }
+
+    /** m5：找「无线调试」总开关节点（可勾选；命中自身文字或父行标签） */
+    private fun findSwitch(n: AccessibilityNodeInfo?, keys: List<String>): AccessibilityNodeInfo? {
+        if (n == null) return null
+        if (n.isCheckable) {
+            val own = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
+            if (keys.any { own.contains(it, true) }) return n
+            try {
+                val p = n.parent
+                val pt = ((p?.text?.toString()) ?: "") + " " + ((p?.contentDescription?.toString()) ?: "")
+                if (keys.any { pt.contains(it, true) }) return n
+            } catch (t: Throwable) {
+            }
+        }
+        for (i in 0 until n.childCount) {
+            try {
+                findSwitch(n.getChild(i), keys)?.let { return it }
+            } catch (t: Throwable) {
+            }
+        }
+        return null
+    }
+
+    /** m5：树上有没有配对码入口（有=已在无线调试详情页，不用再点列表行） */
+    private fun hasPairEntry(n: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+        if (n == null || depth > 20) return false
+        val txt = ((n.text?.toString()) ?: "") + " " + ((n.contentDescription?.toString()) ?: "")
+        if (txt.contains("使用配对码", true) || txt.contains("pairing code", true)) return true
+        for (i in 0 until n.childCount) {
+            try {
+                if (hasPairEntry(n.getChild(i), depth + 1)) return true
+            } catch (t: Throwable) {
+            }
+        }
+        return false
     }
 }
 

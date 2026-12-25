@@ -67,6 +67,7 @@ object Adb {
             state = "需要 Android 11+"
             return state
         }
+        HiddenApi.unseal()   // m5：配对/连接要反射 Conscrypt 隐藏接口，先解封
         return try {
             loadKeys(ctx)
             val m = newMgr()
@@ -109,6 +110,7 @@ object Adb {
             state = "配对码是 6 位数字"
             return state
         }
+        HiddenApi.unseal()   // m5：libadb 配对内部反射 exportKeyingMaterial，不解封必抛 NoSuchMethodException
         return try {
             loadKeys(ctx)
             state = "正在找配对端口…"
@@ -129,8 +131,11 @@ object Adb {
             return connect(ctx)
         } catch (t: Throwable) {
             connected = false
-            state = "配对异常：" + (t.message ?: t.javaClass.simpleName)
-            lastError = t.message
+            // m5：NoSuchMethodException = 隐藏 API 解封未生效（Conscrypt 黑名单域），给人话提示
+            val hint = if (t is NoSuchMethodException || (t.message ?: "").contains("NoSuchMethod"))
+                "（隐藏接口被 ROM 拦：重启应用再试一次；仍失败请回报机型）" else ""
+            state = "配对异常：" + (t.message ?: t.javaClass.simpleName) + hint
+            lastError = t.toString()
             state
         }
     }

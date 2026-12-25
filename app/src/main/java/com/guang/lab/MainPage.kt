@@ -67,6 +67,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Log.init(this)   // m1③：记录持久化——拉后台/重启不丢（需求③）
         Lang.init(this)   // v1.23：语言（简/繁/英/跟随系统）
+        HiddenApi.unseal()   // m5：隐藏 API 解封——无线调试配对要反射 Conscrypt 黑名单接口，进程早期一次到位
 
         // m4：通知权限（Android 13+，保活/配对进度通知用）；通道可用时也会静默自授
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -701,8 +702,9 @@ class MainActivity : Activity() {
         if (Prefs.appsRecentFirst(this)) data = data.sortedByDescending { it.firstInstallTime }   // m1②：最新安装置顶
         ad.submit(data)
         rebuildHist()
-        // m4：最近安装优先不是字母序，索引条显示错误位置——直接隐藏
-        if (Prefs.appsRecentFirst(this)) stripHolder?.removeAllViews() else rebuildStrip()
+        // m5：索引条恒显——「最近安装」排序下也保留：段位按当前顺序取首现位置，点字母跳得准；
+        //     不再像 m4 那样整条隐藏（真机反馈：首页索引不见了）
+        rebuildStrip()
     }
 
     /** m1②：搜索历史 chips（搜索词为空时显示，点按回填搜索框） */
@@ -885,7 +887,7 @@ class MainActivity : Activity() {
         c2.addView(rWheel)
         c2.addView(
             tv(
-                "轮椅模式：无障碍读屏幕里的 6 位配对码自动配对——不用分屏、不用背码。第一击这里（跳到开发者选项），第二击点系统里的「使用配对码配对设备」，剩下的自动。无障碍监听没开时会先引导开启。",
+                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动直达「无线调试」开关页（开关没开由无障碍代开）；第二击点系统里的「使用配对码配对设备」，码自动读、自动配。无障碍监听没开时会先引导开启。",
                 10.5f, R.color.fg_2
             ).apply { setPadding(0, px(5f), 0, 0) }
         )
@@ -919,7 +921,9 @@ class MainActivity : Activity() {
         r2.addCell(btn("立即配对", true) {
             val code = input.text.toString().trim()
             if (code.length != 6) {
-                toast("配对码是 6 位数字")
+                // m5：没填码 → 当作轮椅模式第一击：自动跳无线调试开关页，码由无障碍读
+                toast("没填 6 位码——走轮椅模式：已跳无线调试，点「使用配对码配对设备」即可")
+                wheelStart()
             } else {
                 toast("正在配对…")
                 PairNotify.show(this, "正在配对…", "配对码 $code · 下拉通知栏可随时查看进度")
@@ -1123,11 +1127,33 @@ class MainActivity : Activity() {
 
     private fun wheelArm() {
         Wheel.arm(this)
-        toast("轮椅模式已武装（120 秒内有效）：去开发者选项点「使用配对码配对设备」，码我自己读")
+        toast("轮椅模式已武装（120 秒）：自动跳无线调试开关页；开关没开会替你开，点「使用配对码配对设备」即可")
+        if (!jumpWirelessDebugging()) {
+            toast("打不开无线调试/开发者选项，请手动前往：设置 → 系统 → 开发者选项 → 无线调试")
+        }
+    }
+
+    /**
+     * m5：直达「无线调试」开关页（用户需求：轮椅模式第一步/立即配对都要自动跳转无线调试开关那）。
+     * AOSP 没有对外的无线调试 action，只有两条路：
+     *  1) SubSettings + fragment extra——能直接落在无线调试开关页；ROM 不认会抛异常，兜底走 2；
+     *  2) 开发者选项页——无障碍监听（armed 状态）会替你点进「无线调试」行并把开关打开。
+     */
+    private fun jumpWirelessDebugging(): Boolean {
         try {
-            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            val i = Intent()
+                .setClassName("com.android.settings", "com.android.settings.SubSettings")
+                .putExtra(":settings:fragment", "com.android.settings.development.wirelessdebugging.WirelessDebuggingFragment")
+                .putExtra(":settings:show_fragment", "com.android.settings.development.wirelessdebugging.WirelessDebuggingFragment")
+            startActivity(i)
+            return true
         } catch (t: Throwable) {
-            toast("打不开开发者选项，请手动前往：设置 → 开发者选项 → 无线调试")
+        }
+        return try {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            true
+        } catch (t: Throwable) {
+            false
         }
     }
 
@@ -1239,8 +1265,7 @@ class MainActivity : Activity() {
         sw.setTextColor(col(R.color.fg_0))
         sw.isChecked = Prefs.confirm(this)
         sw.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        sw.setOnCheckedChangeListener { _, b -> Prefs.setConfirm(this, b) }
-        c2.addView(sw)
+        c2.addView(switchRow(sw) { b -> Prefs.setConfirm(this, b) })
         root.add(c2, 12f)
 
         // m1①：强制停止 · 新装应用自动化（单个/批次两个勾选，需求①）
@@ -1258,16 +1283,14 @@ class MainActivity : Activity() {
         swS.setTextColor(col(R.color.fg_0))
         swS.isChecked = Prefs.fsAutoSingle(this)
         swS.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swS.setOnCheckedChangeListener { _, b -> Prefs.setFsAutoSingle(this, b) }
-        cFs.addView(swS)
+        cFs.addView(switchRow(swS) { b -> Prefs.setFsAutoSingle(this, b) })
         val swB = Switch(this)
         swB.text = "批次：新装多个 → 全部强停"
         swB.textSize = 12.5f
         swB.setTextColor(col(R.color.fg_0))
         swB.isChecked = Prefs.fsAutoBatch(this)
         swB.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swB.setOnCheckedChangeListener { _, b -> Prefs.setFsAutoBatch(this, b) }
-        cFs.addView(swB)
+        cFs.addView(switchRow(swB) { b -> Prefs.setFsAutoBatch(this, b) })
         cFs.addView(
             tv(
                 "不勾选时（针对不确定安全的新装应用）：打开卡片只自动刷新列表、最新安装置顶，由你手动挑。首次启用只建立水位基线不翻旧账；系统应用与 Shizuku 类服务端不参与。",
@@ -1291,16 +1314,14 @@ class MainActivity : Activity() {
         swAS.setTextColor(col(R.color.fg_0))
         swAS.isChecked = Prefs.auAutoSingle(this)
         swAS.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swAS.setOnCheckedChangeListener { _, b -> Prefs.setAuAutoSingle(this, b) }
-        cAu.addView(swAS)
+        cAu.addView(switchRow(swAS) { b -> Prefs.setAuAutoSingle(this, b) })
         val swAB = Switch(this)
         swAB.text = "批次：新装多个 → 全部授权"
         swAB.textSize = 12.5f
         swAB.setTextColor(col(R.color.fg_0))
         swAB.isChecked = Prefs.auAutoBatch(this)
         swAB.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swAB.setOnCheckedChangeListener { _, b -> Prefs.setAuAutoBatch(this, b) }
-        cAu.addView(swAB)
+        cAu.addView(switchRow(swAB) { b -> Prefs.setAuAutoBatch(this, b) })
         cAu.addView(
             tv(
                 "不勾选时：打开本应用或点「全部权限」卡片只自动刷新列表、最新安装置顶，由你手动挑。授权水位线与强停独立，互不干扰；系统应用与 Shizuku 类服务端不参与。",
@@ -1328,13 +1349,12 @@ class MainActivity : Activity() {
         swKeep.setTextColor(col(R.color.fg_0))
         swKeep.isChecked = Prefs.keepOn(this)
         swKeep.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swKeep.setOnCheckedChangeListener { _, b ->
+        cKeep.addView(switchRow(swKeep) { b ->
             Prefs.setKeepOn(this, b)
             if (b) Keep.start(this) else Keep.stop(this)
             keepState.text = if (b) "服务：启动中…" else "服务：已停止"
             keepState.setTextColor(col(if (b) R.color.warn_amber else R.color.fg_2))
-        }
-        cKeep.addView(swKeep)
+        })
         keepState.setPadding(0, px(6f), 0, 0)
         cKeep.addView(keepState)
         val minChip = pill("心跳间隔：" + Prefs.keepMin(this) + " 分钟", R.color.fg_1)
@@ -1379,7 +1399,8 @@ class MainActivity : Activity() {
         cIdx.addView(tv("字母索引 · 大小拨块", 15f, R.color.fg_0, true))
         cIdx.addView(
             tv(
-                "应用列表右侧的索引字母：汉字按拼音首字母归组（与原版一致，不再有 #）。拖动滑块调字号（7–30f），选应用弹窗同步生效；也可以直接长按索引条调整。",
+                "应用列表右侧的索引字母：汉字按拼音首字母归组；数字/符号/其他开头归末尾「#」段（有才显示）。" +
+                        "本页滑块调字号（7–30f）；列表里长按索引条更直接：上下滑=缩放，顶格后继续滑=上下挪位置（放大超出屏幕也能拨回来点到），松手即生效。",
                 11f, R.color.fg_2
             ).apply { setPadding(0, px(6f), 0, px(6f)) }
         )
@@ -1423,11 +1444,10 @@ class MainActivity : Activity() {
         swWatch.setTextColor(col(R.color.fg_0))
         swWatch.isChecked = Prefs.a11yWatch(this)
         swWatch.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
-        swWatch.setOnCheckedChangeListener { _, b ->
+        cA11y.addView(switchRow(swWatch) { b ->
             Prefs.setA11yWatch(this, b)
             if (b) A11yTools.ensureWatcher(this)
-        }
-        cA11y.addView(swWatch)
+        })
         val bindState = tv(Lang.t("监听服务：检测中…"), 11f, R.color.fg_2)
         bindState.setPadding(0, px(6f), 0, 0)
         cA11y.addView(bindState)
@@ -1695,7 +1715,13 @@ class MainActivity : Activity() {
         try {
             startActivity(i)
         } catch (t: Throwable) {
-            toast("打不开 Stellar 授权页")
+            // m5：专用 action 打不开（真机反馈「Stella 也是打不开授权页」）——退回 Stellar 主界面，人肉一步到位
+            try {
+                startActivity(packageManager.getLaunchIntentForPackage("roro.stellar.manager"))
+                toast("已打开 Stellar——在「授权应用」里给光实验室选「允许」")
+            } catch (t2: Throwable) {
+                toast("打不开 Stellar 授权页")
+            }
         }
     }
 

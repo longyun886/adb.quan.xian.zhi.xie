@@ -29,6 +29,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executors
@@ -125,6 +126,27 @@ fun Context.btn(label: String, primary: Boolean = false, onClick: () -> Unit): T
     t.isClickable = true
     t.setOnClickListener { onClick() }
     return t
+}
+
+/**
+ * m5：整行可点的开关行。
+ * android.widget.Switch 只有右侧拨片响应点击，点文字标签没反应——
+ * 真机上成了「自动授权开关无法关闭」的根因。这行把点击交给整行：
+ * 行点击 = 切换开关；开关自身不再接点击（避免行+拨片双翻转抵消）。
+ * 注意：调用方先把 isChecked 设好再进这里；状态写入走 onChange。
+ */
+fun Context.switchRow(sw: Switch, onChange: (Boolean) -> Unit): View {
+    sw.isClickable = false
+    sw.setOnCheckedChangeListener { _, b -> onChange(b) }
+    val row = box(false)
+    row.gravity = Gravity.CENTER_VERTICAL
+    row.minimumHeight = px(46f)
+    row.setPadding(px(2f), px(5f), px(2f), px(5f))
+    row.isClickable = true
+    row.background = RippleDrawable(ColorStateList.valueOf(0x22C8A2FF), null, null)
+    row.setOnClickListener { sw.isChecked = !sw.isChecked }
+    row.addView(sw, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    return row
 }
 
 fun Context.icon(id: Int, size: Float = 20f, tint: Int = R.color.accent_purple): ImageView =

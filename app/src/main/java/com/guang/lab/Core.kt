@@ -273,6 +273,16 @@ object Prefs {
     fun idxSize(ctx: Context): Int = sp(ctx).getInt("idxsize", 11)
     fun setIdxSize(ctx: Context, v: Int) = sp(ctx).edit().putInt("idxsize", v.coerceIn(7, 30)).apply()
 
+    // ---------- m5：索引条自适应手势 ----------
+
+    /**
+     * 索引条垂直平移量，单位 0.1dp（int 存十分位）。
+     * 字号放大到超出屏幕后，长按继续滑=把条子上下「拨」回来用，位置持久化。
+     */
+    fun idxOff(ctx: Context): Int = sp(ctx).getInt("idx_off", 0)
+    fun setIdxOff(ctx: Context, v: Int) =
+        sp(ctx).edit().putInt("idx_off", v.coerceIn(-6000, 6000)).apply()
+
     // ---------- m1：新键 ----------
 
     /** ② 搜索历史（\u0001 分隔，最多 15 条） */

@@ -11,8 +11,8 @@ android {
         applicationId "com.guang.lab"
         minSdk 26
         targetSdk 34
-        versionCode 12
-        versionName "1.60-m4"
+        versionCode 13
+        versionName "1.60-m5"
     }
 
     buildTypes {
@@ -43,6 +43,12 @@ dependencies {
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
     implementation 'dev.rikka.shizuku:aidl:13.1.5'
+
+    // m5：隐藏 API 解封——无线调试配对（libadb-android）要反射平台隐藏接口
+    // com.android.org.conscrypt.Conscrypt.exportKeyingMaterial，该域在隐藏 API 黑名单上，
+    // targetSdk 34 的普通应用不解封必抛 NoSuchMethodException（真机 m4 配对异常的根因）。
+    // ShizukuX 跑在 LSPosed 宿主上下文没有此限制，所以我们移植后必须自己解封。
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
 
     // 无线调试 ADB 通道（免 Shizuku，Android 11+ 配对）
     implementation 'com.github.MuntashirAkon:libadb-android:3.0.0'

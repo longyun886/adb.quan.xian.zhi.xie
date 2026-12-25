@@ -1,0 +1,64 @@
+name: build
+
+# 光实验室模组版编译链（m5 起常驻 GitHub）：
+#   · 推 guanglab-mod 分支 → 构建 APK（Actions 工件，30 天）
+#   · 推 v 开头 tag → 自动建 Release 挂 APK + checksums.txt
+# 签名密钥按 KEYING.md 约定留存于 main 分支（guanglab_mod.p12），CI 拉过来用。
+
+on:
+  push:
+    branches: [guanglab-mod]
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # CI 环境换回官方发行地址（本地/国内走腾讯镜像更快，两不耽误）
+      - name: Point wrapper to services.gradle.org
+        run: |
+          sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|' gradle/wrapper/gradle-wrapper.properties
+
+      - name: Fetch signing material from main branch
+        run: |
+          git clone --depth 1 --branch main https://github.com/longyun886/adb.quan.xian.zhi.xie.git /tmp/key
+          cp /tmp/key/guanglab_mod.p12 .
+          printf 'storeFile=guanglab_mod.p12\nstorePassword=guang-glm-2026\nkeyAlias=guangglm1\nkeyPassword=guang-glm-2026\n' > keystore.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Checksums
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum *.apk > checksums.txt
+          cat checksums.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuangLab_apk
+          path: app/build/outputs/apk/release/*
+
+      - name: Create release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/checksums.txt
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

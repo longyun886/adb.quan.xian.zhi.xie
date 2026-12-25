@@ -236,10 +236,10 @@ fun Context.indexStrip(
         val t = tv(letter, fs.toFloat(), R.color.accent_purple, bold = true)
         t.gravity = Gravity.CENTER
         t.minWidth = px(fs * 1.5f)
-        t.setOnTouchListener { _, ev -> adj.onTouch(ev) { list.setSelection(pos) } }
+        t.setOnTouchListener { _, ev -> adj.onTouch(ev) { list.setSelection(pos) }; true }
         col.addView(t)
     }
-    col.setOnTouchListener { _, ev -> adj.onTouch(ev, null) }
+    col.setOnTouchListener { _, ev -> adj.onTouch(ev, null); true }
     // m6：布局完成后按父容器高度把全部字母压到可见（弹窗矮、页面高，各自收敛）
     col.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
         override fun onGlobalLayout() {

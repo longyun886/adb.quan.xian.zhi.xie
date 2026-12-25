@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var tab = 0
 
     private var search = ""
+    private var searchBox: EditText? = null   // m6：索引条缩放提示直接写进搜索框 hint
     private var filter = 0
     private var appsAdapter: AppAdapter? = null
     private var uninstalled: List<String> = emptyList()
@@ -545,6 +546,7 @@ class MainActivity : Activity() {
 
             override fun afterTextChanged(c: Editable?) {}
         })
+        searchBox = s   // m6：索引条提示通道
         top.addView(s)
 
         val chipsRow = HorizontalScrollView(this)
@@ -725,14 +727,18 @@ class MainActivity : Activity() {
         }
     }
 
-    /** m1②：重建右侧字母索引条（数据里实际出现的首字母） */
+    /** m1②：重建右侧字母索引条（数据里实际出现的首字母）。
+     *  m6：长按缩放提示发到搜索框（不弹窗、不被悬浮窗遮挡）；字号自适应全部字母可见 */
     private fun rebuildStrip() {
         val holder = stripHolder ?: return
         val ad = appsAdapter ?: return
         val lv = listRef ?: return
         holder.removeAllViews()
         val secs = ad.sections()
-        if (secs.size >= 4) holder.addView(indexStrip(secs, lv) { rebuildStrip() })
+        val sb = searchBox
+        if (secs.size >= 4) holder.addView(
+            indexStrip(secs, lv, onHint = if (sb == null) null else { h -> sb.hint = h ?: "搜索应用 / 包名" })
+        )
     }
 
     private inner class AppAdapter : BaseAdapter() {
@@ -887,7 +893,7 @@ class MainActivity : Activity() {
         c2.addView(rWheel)
         c2.addView(
             tv(
-                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动直达「无线调试」开关页（开关没开由无障碍代开）；第二击点系统里的「使用配对码配对设备」，码自动读、自动配。无障碍监听没开时会先引导开启。",
+                "轮椅模式：无障碍读屏里的 6 位配对码自动配对。第一击这里——自动打开开发者选项并滚到「无线调试」（开关没开由无障碍代开）；第二击由无障碍代点「使用配对码配对设备」，码自动读、自动配。无障碍监听没开时会先引导开启。",
                 10.5f, R.color.fg_2
             ).apply { setPadding(0, px(5f), 0, 0) }
         )
@@ -921,8 +927,8 @@ class MainActivity : Activity() {
         r2.addCell(btn("立即配对", true) {
             val code = input.text.toString().trim()
             if (code.length != 6) {
-                // m5：没填码 → 当作轮椅模式第一击：自动跳无线调试开关页，码由无障碍读
-                toast("没填 6 位码——走轮椅模式：已跳无线调试，点「使用配对码配对设备」即可")
+                // m5：没填码 → 当作轮椅模式第一击：自动跳开发者选项并滚到无线调试，码由无障碍读
+                toast("没填 6 位码——走轮椅模式：已跳开发者选项，正自动滚到「无线调试」")
                 wheelStart()
             } else {
                 toast("正在配对…")
@@ -1127,34 +1133,22 @@ class MainActivity : Activity() {
 
     private fun wheelArm() {
         Wheel.arm(this)
-        toast("轮椅模式已武装（120 秒）：自动跳无线调试开关页；开关没开会替你开，点「使用配对码配对设备」即可")
+        toast("轮椅模式已武装（120 秒）：自动打开开发者选项并滚到「无线调试」，开关没开替你开，弹出配对码即自动配对")
         if (!jumpWirelessDebugging()) {
-            toast("打不开无线调试/开发者选项，请手动前往：设置 → 系统 → 开发者选项 → 无线调试")
+            toast("打不开开发者选项，请手动前往：设置 → 系统 → 开发者选项 → 无线调试")
         }
     }
 
     /**
-     * m5：直达「无线调试」开关页（用户需求：轮椅模式第一步/立即配对都要自动跳转无线调试开关那）。
-     * AOSP 没有对外的无线调试 action，只有两条路：
-     *  1) SubSettings + fragment extra——能直接落在无线调试开关页；ROM 不认会抛异常，兜底走 2；
-     *  2) 开发者选项页——无障碍监听（armed 状态）会替你点进「无线调试」行并把开关打开。
+     * m6：打开正常的开发者选项页，剩下交给无障碍（滚动找「无线调试」行 → 点进开关页 → 代开开关 → 代点配对码）。
+     * m5 的 SubSettings + :settings:fragment 直跳在 HyperOS 上会「启动成功却黑屏」
+     * （真机反馈：轮椅模式黑屏而 ShizukuX 不黑——ShizukuX 正是开正常页面再由无障碍点），已删除。
      */
-    private fun jumpWirelessDebugging(): Boolean {
-        try {
-            val i = Intent()
-                .setClassName("com.android.settings", "com.android.settings.SubSettings")
-                .putExtra(":settings:fragment", "com.android.settings.development.wirelessdebugging.WirelessDebuggingFragment")
-                .putExtra(":settings:show_fragment", "com.android.settings.development.wirelessdebugging.WirelessDebuggingFragment")
-            startActivity(i)
-            return true
-        } catch (t: Throwable) {
-        }
-        return try {
-            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-            true
-        } catch (t: Throwable) {
-            false
-        }
+    private fun jumpWirelessDebugging(): Boolean = try {
+        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        true
+    } catch (t: Throwable) {
+        false
     }
 
     private fun wheelGuide(reason: String) {
@@ -1400,7 +1394,8 @@ class MainActivity : Activity() {
         cIdx.addView(
             tv(
                 "应用列表右侧的索引字母：汉字按拼音首字母归组；数字/符号/其他开头归末尾「#」段（有才显示）。" +
-                        "本页滑块调字号（7–30f）；列表里长按索引条更直接：上下滑=缩放，顶格后继续滑=上下挪位置（放大超出屏幕也能拨回来点到），松手即生效。",
+                        "本页滑块调字号（7–30f）；列表里长按索引条上下滑=缩放，提示直接显示在搜索框里（不弹窗、不被悬浮窗遮挡）。" +
+                        "字母条按页面高度自适应——弹窗矮就自动缩小，全部字母恒可见、可点，不会再超出屏幕。",
                 11f, R.color.fg_2
             ).apply { setPadding(0, px(6f), 0, px(6f)) }
         )

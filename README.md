@@ -106,6 +106,13 @@ bash test/run.sh
 
 ### 模组版 m 系列（guanglab-mod 分支）
 
+#### 1.60-m6
+
+- **轮椅模式黑屏根除**：m5 直跳 `SubSettings + :settings:fragment` 在 HyperOS 上会「启动成功却黑屏」（真机反馈：轮椅黑屏而 ShizukuX 不黑——ShizukuX 走的是正常页面）。m6 改为打开正常开发者选项页，其余交给无障碍五步链：**自动向前滚动**找「无线调试」行（屏外的行不在节点树里，m5 卡在这里）→ 代点进开关页 → 代开总开关 → 代点「使用配对码配对设备」→ 读码自动配对（滚动 2.5s 节流、限 24 屏）
+- **索引条自适应**：字母按父容器可用高度**等分行高、字号取「用户值与放得下值」较小者**——弹窗矮自动缩小，**全部字母恒可见、可点**（真机反馈：到 T 后面的看不见），彻底删除 m5 的平移/拨动（不再可能超出屏幕，也修好了 m5 手势实际完全失灵的缺陷——长按后 onTouch 在 DOWN 未消费，MOVE 事件根本不会派发）
+- **索引提示进搜索框**：长按索引条缩放的状态提示不再弹气泡（悬浮窗一挡就看不见、不同页面遮挡各异），直接显示在当前页的**搜索框 hint** 里（应用页 / 选应用弹窗通用），松手自动还原
+- 长按手势为全接管触摸流：DOWN 消费 + 450ms 自判长按；未长按抬手 = 点字母跳转；长按后上下滑 = 缩放（7–30f 实时），全程不弹任何窗
+
 #### 1.60-m5
 
 - **配对崩溃根因修复**：libadb-android 配对要反射平台隐藏接口 `Conscrypt.exportKeyingMaterial`（com.android.org.conscrypt 在隐藏 API 黑名单域），m4 真机报 `NoSuchMethodException`。m5 起进程早期经 [LSPosed HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass)（Maven Central 6.1）调 `VMRuntime.setHiddenApiExemptions` 全量解封，`Adb.pair/connect` 前再兜底一次

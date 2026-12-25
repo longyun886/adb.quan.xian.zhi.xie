@@ -4,10 +4,8 @@ import android.content.Context
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 
@@ -203,23 +201,26 @@ object ModHint {
     }
 }
 
-// ---------- ② 字母数字索引（m3 拼音归组；m4 数字/符号开头归末尾「#」段；m5 自适应手势） ----------
+// ---------- ② 字母数字索引（m3 拼音归组；m4 数字/符号开头归末尾「#」段；m6 自适应+提示进搜索框） ----------
 
 /**
  * 右侧字母索引条：只列当前数据里实际出现的首字母，点字母直达该字母段的第一条。
  * m3 对齐原版：汉字经 Py 查表取拼音首字母（「微」→W）。
  * m4：取不到 A-Z 的（数字 / 符号 / 其他文字开头）统一落到末尾「#」段——
  *     这一段只在列表里真有这类应用时才出现，不丢下任何应用。
- * m5 自适应手势（替代 m4 的弹窗横条）：长按索引条直接进入调整态，
- *   · 上下滑 = 缩放（7–30f），拖动实时生效；
- *   · 缩放顶格后继续同向滑 = 整条上下平移——放大到超出屏幕的部分也能拨回来点到；
- *   · 松手持久化（字号 + 位置），下次进列表原样还原。
- * 字号也可在设置页滑块调（7..30f），两处同步。
+ * m6（真机三连反馈重做）：
+ *   · 自适应：字母按父容器可用高度等分行高，字号自动缩到「全部字母可见」——
+ *     修复「索引到 T 就看不见后面的」；放大永远不会超出屏幕（拨动平移随之删除）；
+ *   · 手势：长按索引条上下滑=缩放（7–30f 实时）。m5 的长按后 MOVE 根本不会派发
+ *     （onTouch 在 DOWN 未消费，事件流已断），缩放/平移全部失灵——现由手势处理器全接管触摸流；
+ *   · 提示：缩放状态不再弹气泡（悬浮窗一挡就看不见、不同页面遮挡各异），
+ *     直接显示在当前页的搜索框里（[onHint] 回调，null=还原搜索框 hint）。
+ * 字号也可在设置页滑块调（7..30f），两处同步；渲染时以「放得下」为上限。
  */
 fun Context.indexStrip(
     sections: List<Pair<String, Int>>,
     list: ListView,
-    onAdjusted: (() -> Unit)? = null
+    onHint: ((String?) -> Unit)? = null
 ): LinearLayout {
     val col = box(true)
     col.gravity = Gravity.CENTER_VERTICAL
@@ -229,160 +230,136 @@ fun Context.indexStrip(
     }
     col.setPadding(px(2f), px(4f), px(2f), px(4f))
     val fs = Prefs.idxSize(this)
-    val adj = IdxAdjust(this, col, onAdjusted)
+    val adj = IdxAdjust(this, col, onHint)
 
     for ((letter, pos) in sections) {
         val t = tv(letter, fs.toFloat(), R.color.accent_purple, bold = true)
         t.gravity = Gravity.CENTER
         t.minWidth = px(fs * 1.5f)
-        t.minHeight = px(fs * 1.15f)
-        t.setPadding(0, px(fs * 0.12f), 0, px(fs * 0.12f))
-        t.isClickable = true
-        t.setOnClickListener { list.setSelection(pos) }
-        t.isLongClickable = true
-        t.setOnLongClickListener(adj)
-        t.setOnTouchListener(adj)
+        t.setOnTouchListener { _, ev -> adj.onTouch(ev) { list.setSelection(pos) } }
         col.addView(t)
     }
-    col.isLongClickable = true
-    col.setOnLongClickListener(adj)
-    col.setOnTouchListener(adj)
-    // m5：还原上次拨到的位置（0.1dp 单位）
-    col.translationY = px(Prefs.idxOff(this) / 10f).toFloat()
+    col.setOnTouchListener { _, ev -> adj.onTouch(ev, null) }
+    // m6：布局完成后按父容器高度把全部字母压到可见（弹窗矮、页面高，各自收敛）
+    col.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+        override fun onGlobalLayout() {
+            val p = col.parent as? View ?: return
+            if (p.height <= 0 || col.childCount == 0) return
+            try {
+                col.viewTreeObserver.removeOnGlobalLayoutListener(this)
+            } catch (t: Throwable) {
+            }
+            fitStrip(this@indexStrip, col)
+        }
+    })
     return col
 }
 
 /**
- * m5：索引条自适应手势处理器（长按进入调整态：上下滑=缩放，顶格后=拨动平移）。
- * 同时挂 OnLongClickListener 与 OnTouchListener：长按 armed 之后由 onTouch 接管 MOVE；
- * 未 armed 的一切事件原样放行（点字母跳转照旧）。缩放实时改条上字母，平移超出部分松手持久化。
+ * m6：索引条手势处理器（全接管触摸流）。
+ * DOWN 消费 + 450ms 自判长按；未长按抬手=点字母跳转；长按后上下滑=缩放（7–30f 实时生效），
+ * 状态提示经 [onHint] 发到搜索框（null=还原），全程不弹任何窗、不遮挡列表。
  */
 class IdxAdjust(
     private val ctx: Context,
     private val col: LinearLayout,
-    private val onAdjusted: (() -> Unit)?
-) : View.OnLongClickListener, View.OnTouchListener {
+    private val onHint: ((String?) -> Unit)?
+) {
 
     private var armed = false
     private var downY = 0f
     private var startSize = 11
-    private var startOff = 0f
-    private var moved = false
-    private var hint: PopupWindow? = null
-    private var hintText: TextView? = null
+    private var target: (() -> Unit)? = null
 
-    override fun onLongClick(v: View?): Boolean {
+    private val press = Runnable {
         armed = true
-        moved = false
-        downY = 0f
         startSize = Prefs.idxSize(ctx)
-        startOff = ctx.px(Prefs.idxOff(ctx) / 10f).toFloat()
-        showHint("上下滑缩放 " + startSize + "f（7–30）· 顶格后继续滑=挪位置")
         try {
-            v?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            col.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         } catch (t: Throwable) {
         }
-        return true
+        showHint()
     }
 
-    override fun onTouch(v: View?, ev: MotionEvent): Boolean {
-        if (!armed) return false
+    /** ev=原始事件；click=未长按抬手要执行的动作（跳转到该字母段），col 空白区传 null */
+    fun onTouch(ev: MotionEvent, click: (() -> Unit)?) {
         when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                target = click
+                downY = ev.rawY
+                armed = false
+                col.removeCallbacks(press)
+                col.postDelayed(press, 450)
+            }
             MotionEvent.ACTION_MOVE -> {
-                if (downY == 0f) downY = ev.rawY
-                val dy = ev.rawY - downY
-                if (Math.abs(dy) > ctx.px(4f)) moved = true
-                apply(dy)
-                return true
+                if (!armed) return
+                val want = (startSize + (ev.rawY - downY) / ctx.px(6f)).toInt().coerceIn(7, 30)
+                if (want != Prefs.idxSize(ctx)) {
+                    Prefs.setIdxSize(ctx, want)
+                    fitStrip(ctx, col)
+                    showHint()
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasMoved = moved
+                col.removeCallbacks(press)
+                val wasArmed = armed
                 armed = false
-                dismissHint()
-                if (wasMoved) onAdjusted?.invoke()
-                return wasMoved
-            }
-        }
-        return false
-    }
-
-    /** 一段位移 = 先吃字号；字号顶格后的剩余全部进平移量 */
-    private fun apply(totalDy: Float) {
-        var rest = totalDy
-        val want = (startSize + (rest / ctx.px(6f)).toInt()).coerceIn(7, 30)
-        rest -= (want - startSize) * ctx.px(6f)
-        if (want != Prefs.idxSize(ctx)) {
-            Prefs.setIdxSize(ctx, want)
-            resize(want)
-            updateHint(
-                if (want == 7 || want == 30) "字号 " + want + "f 已顶格 · 继续滑=上下挪位置"
-                else "缩放 " + want + "f（7–30）"
-            )
-        }
-        val maxPan = panLimit()
-        if (maxPan <= 0f) return
-        val off = (startOff + rest).coerceIn(-maxPan, maxPan)
-        if (off != col.translationY) {
-            col.translationY = off
-            Prefs.setIdxOff(ctx, (off / ctx.resources.displayMetrics.density * 10).toInt())
-            moved = true
-            updateHint("已挪位置（字号 " + Prefs.idxSize(ctx) + "f）· 松手生效")
-        }
-    }
-
-    /** 条子高出父容器多少就能往两边拨多少（条子垂直居中，溢出上下对称） */
-    private fun panLimit(): Float {
-        val ph = (col.parent as? View)?.height ?: 0
-        val ch = col.height
-        return if (ph > 0 && ch > ph) (ch - ph) / 2f else 0f
-    }
-
-    private fun resize(fs: Int) {
-        for (i in 0 until col.childCount) {
-            val c = col.getChildAt(i) as? TextView ?: continue
-            c.textSize = fs.toFloat()
-            c.minWidth = ctx.px(fs * 1.5f)
-            c.minHeight = ctx.px(fs * 1.15f)
-            c.setPadding(0, ctx.px(fs * 0.12f), 0, ctx.px(fs * 0.12f))
-        }
-        col.requestLayout()
-    }
-
-    private fun showHint(s: String) {
-        if (hint == null) {
-            val t = TextView(ctx).apply {
-                textSize = 11f
-                setTextColor(ctx.col(R.color.bg_0))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = ctx.px(10f).toFloat()
-                    setColor(ctx.col(R.color.accent_purple))
+                if (wasArmed) {
+                    if (ev.actionMasked == MotionEvent.ACTION_UP) onHint?.invoke(null)   // 松手还原搜索框
+                } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                    try {
+                        target?.invoke()
+                    } catch (t: Throwable) {
+                    }
                 }
-                setPadding(ctx.px(12f), ctx.px(7f), ctx.px(12f), ctx.px(7f))
+                target = null
             }
-            hintText = t
-            hint = PopupWindow(t, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false)
-        }
-        hintText?.text = s
-        try {
-            hint?.showAtLocation(col, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, ctx.px(28f))
-        } catch (t: Throwable) {
         }
     }
 
-    private fun updateHint(s: String) {
-        try {
-            hintText?.text = s
-        } catch (t: Throwable) {
+    private fun showHint() {
+        val v = Prefs.idxSize(ctx)
+        val eff = renderFs(ctx, col)
+        val txt = when {
+            v == 7 || v == 30 -> "字号 $v f 已顶格（7–30）· 松手生效"
+            eff < v -> "字号 $v f · 此页装不下，已按 $eff f 显示（字母全部可见）"
+            else -> "缩放 $v f（7–30）· 上下滑继续调，松手生效"
         }
+        onHint?.invoke(txt)
     }
+}
 
-    private fun dismissHint() {
-        try {
-            hint?.dismiss()
-        } catch (t: Throwable) {
-        }
-        hint = null
+/** m6：渲染字号——用户偏好与「放得下」取小（字母全部可见优先） */
+private fun renderFs(ctx: Context, col: LinearLayout): Int {
+    val fs = Prefs.idxSize(ctx)
+    val p = col.parent as? View ?: return fs
+    val ph = p.height
+    if (ph <= 0 || col.childCount == 0) return fs
+    val avail = (ph - col.paddingTop - col.paddingBottom).coerceAtLeast(0)
+    val rowH = avail / col.childCount
+    if (rowH <= 0) return 5
+    val fitFs = (rowH / ctx.resources.displayMetrics.density / 1.18f).toInt().coerceIn(5, 30)
+    return minOf(fs, fitFs)
+}
+
+/** m6：等分行高 + 字号取小——索引条永远全部字母可见，不再超出屏幕 */
+private fun fitStrip(ctx: Context, col: LinearLayout) {
+    val p = col.parent as? View ?: return
+    if (p.height <= 0 || col.childCount == 0) return
+    val fs = renderFs(ctx, col)
+    val avail = (p.height - col.paddingTop - col.paddingBottom).coerceAtLeast(0)
+    if (avail <= 0) return
+    val h = minOf(avail / col.childCount, ctx.px(fs * 1.6f).toInt())
+    for (i in 0 until col.childCount) {
+        val t = col.getChildAt(i) as? TextView ?: continue
+        t.textSize = fs.toFloat()
+        t.minWidth = ctx.px(fs * 1.5f)
+        t.minHeight = 0
+        t.setPadding(0, 0, 0, 0)
+        t.gravity = Gravity.CENTER
+        t.layoutParams = t.layoutParams.apply { height = h }
     }
+    col.requestLayout()
 }
 
 /**

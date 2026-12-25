@@ -505,7 +505,11 @@ private fun Activity.doPickApp(title: String, filter: (AppEntry) -> Boolean, onP
         // m4：「最近安装优先」不是字母序，索引条位置是错的——隐藏，切回名称排序才显示
         if (recentFirst) return
         val secs = adapter.sections()
-        if (secs.size >= 4) stripHolder.addView(indexStrip(secs, list) { rebuildStrip() })
+        // m6：长按缩放提示发到弹窗搜索框（不弹气泡，避免不同页面遮挡各异）
+        val defaultHint = Lang.t(this@doPickApp, "搜索应用 / 包名")
+        if (secs.size >= 4) stripHolder.addView(
+            indexStrip(secs, list, onHint = { h -> search.hint = h ?: defaultHint })
+        )
     }
 
     val dlg = AlertDialog.Builder(this).setTitle(Lang.t(this, title)).setView(root).setNegativeButton("取消", null).create()

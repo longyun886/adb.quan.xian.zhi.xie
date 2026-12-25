@@ -91,9 +91,12 @@ object Wheel {
     @Volatile private var busy = false
     /** m5：每个代点目标的上次点击时刻（毫秒）——事件流驱动 + 6 秒节流，防抖防连点 */
     private val lastClick = HashMap<String, Long>()
+    /** m6：已向前滚动次数（打开的是正常开发者选项页后，「无线调试」行常在屏外，要替用户滚） */
+    private var scrolls = 0
 
     fun arm(ctx: Context) {
         busy = false
+        scrolls = 0
         lastClick.clear()
         Prefs.setWheelUntil(ctx, System.currentTimeMillis() + WINDOW_MS)
     }
@@ -103,12 +106,14 @@ object Wheel {
     fun disarm(ctx: Context) = Prefs.setWheelUntil(ctx, 0L)
 
     /**
-     * com.android.settings 的窗口事件到了。四步自动化链，能走几步走几步：
+     * com.android.settings 的窗口事件到了。五步自动化链，能走几步走几步：
      *   1) 配对码弹窗：读到 6 位码 → 直接配对（终极目标）；
      *   2) 「使用配对码配对设备」按钮：代点（无线调试详情页上）；
      *   3) 「无线调试」总开关：没开就代开（开发者选项页 / 详情页都适用）；
-     *   4) 开发者选项页的「无线调试」行：代点进入详情页。
-     * 必须在 armed 状态才会动手；每个目标 6 秒节流，事件到了重试，120 秒内收敛。
+     *   4) 开发者选项页的「无线调试」行：代点进入详情页；
+     *   5) 目标都不在屏上：向前滚动找（m6——行在屏外时不在节点树里，
+     *      必须先滚进视野 4 才能命中；ShizukuX 同款路线）。
+     * 必须在 armed 状态才会动手；代点 6 秒/滚动 2.5 秒节流，事件到了重试，120 秒内收敛。
      */
     fun onSettings(svc: AccessibilityService, event: AccessibilityEvent) {
         if (busy) return
@@ -169,6 +174,18 @@ object Wheel {
                 mark("wdrow")
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Log.add("轮椅模式：已代点「无线调试」进入开关页")
+                return
+            }
+        }
+
+        // 5) m6：目标都还不在屏上（屏外的行不在节点树里）→ 向前滚动寻找
+        if (throttle("scroll", 2_500) && scrolls < 24) {
+            val sc = findScrollable(root)
+            if (sc != null) {
+                mark("scroll")
+                scrolls++
+                sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                Log.add("轮椅模式：滚动寻找「无线调试」…")
             }
         }
     }
@@ -252,6 +269,19 @@ object Wheel {
             }
         }
         return false
+    }
+
+    /** m6：找可滚动容器（开发者选项页 RecyclerView），供第 5 步滚动寻找 */
+    private fun findScrollable(n: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (n == null || depth > 25) return null
+        if (n.isScrollable) return n
+        for (i in 0 until n.childCount) {
+            try {
+                findScrollable(n.getChild(i), depth + 1)?.let { return it }
+            } catch (t: Throwable) {
+            }
+        }
+        return null
     }
 }
 

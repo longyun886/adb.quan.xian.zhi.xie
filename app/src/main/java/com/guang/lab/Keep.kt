@@ -180,11 +180,16 @@ class KeepServiceB : Service() {
         Keep.up(this, Keep.NID_B, "值守 B · 通道与无障碍监听保活")
         if (!Keep.aliveA) Keep.startA(this)          // 互拉：A 不在就补位
         Keep.schedule(this)
-        // B 顺带做点有用的事：无障碍监听掉了就（通道可用时）静默补开
+        // B 顺带做点有用的事：m10 起无障碍监听掉了不再静默写系统表——
+        // 给自己 settings put 会触发 HyperOS「应用擅自启用自身无障碍」拦杀（整应用退回桌面）。
+        // 改为引导通知（24 小时限频），手动开一次终身有效，之后由系统记住、无需保活干预。
         if (Prefs.a11yWatch(this)) {
             Thread {
                 try {
-                    if (!A11yTools.boundBySystem(this)) A11yTools.ensureWatcher(this)
+                    if (!A11yTools.boundBySystem(this)) {
+                        android.util.Log.i("GuangLab", "a11y watcher not bound (m10: no silent write, guide only)")
+                        PairNotify.nudgeA11y(this)
+                    }
                 } catch (t: Throwable) {
                 }
             }.start()

@@ -2,7 +2,10 @@ package com.guang.lab
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Path
+import android.graphics.Rect
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.provider.Settings
@@ -53,15 +56,11 @@ object A11yTools {
         }
     }
 
-    /** 经当前通道把本应用的监听服务打开（后台线程跑 shell） */
-    fun ensureWatcher(ctx: Context) {
-        Thread {
-            try {
-                Ops.run(ctx, "acc_on", "com.guang.lab", WATCHER)
-            } catch (t: Throwable) {
-            }
-        }.start()
-    }
+    /** 经当前通道把本应用的监听服务打开（后台线程跑 shell）。
+     *  m10 删除：给自己 settings put enabled_accessibility_services 会触发 HyperOS
+     *  「应用擅自启用自身无障碍」拦杀（授权后 3-4 秒整应用退回桌面的主因）。
+     *  自家监听只能手动开一次（系统记住后终身有效）；给「别的应用」写无障碍
+     *  （GuangA11yService.onAccessibilityEvent → Ops.run(acc_on, 别包, 类)）不受影响，保留。 */
 
     fun selfName(ctx: Context): String = ctx.packageName + "/" + WATCHER
 
@@ -92,6 +91,10 @@ object A11yTools {
  * 第一击：点「🦼 轮椅模式」——武装 120 秒，自动跳开发者选项（设置自己滚到无线调试行）；
  * 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配。
  *
+ * m10：每一步的点击都带坐标手势兜底（ACTION_CLICK 不接就 dispatchGesture 点屏幕坐标），
+ * 页识别补全「开关关着的详情页」，代开开关后 6 秒内自动点系统确认框——真机三连
+ * 「停在入口光标闪动处」「手动点进去没连上就返回」一并根治。
+ *
  * 这也是「Shizuku ↔ 无障碍」回环的右半边：
  * 无障碍辅助拿到 ADB 通道 → 通道静默开无障碍（应用预设）→ 循环成立。
  */
@@ -105,17 +108,22 @@ object Wheel {
     @Volatile
     private var busy = false
 
-    /** 已点开发者选项页「无线调试」行（验证没进详情页才允许重试） */
+    /** 已点开发者选项页「无线调试」行（验证没进详情页才允许重试）。
+     *  m10：上限 3→6——ACTION_CLICK 无效时第 2 次起升级坐标手势点击，深链高亮行必中 */
     @Volatile private var rowClicked = false
     private var rowTries = 0
+    private const val ROW_MAX = 6
 
-    /** 已点详情页总开关（验证没开上才允许重试） */
+    /** 已点详情页总开关（验证没开上才允许重试）。m10：上限 3→5 */
     @Volatile private var switchClicked = false
     private var switchTries = 0
+    private var lastSwitchAt = 0L
+    private const val SWITCH_MAX = 5
 
-    /** 已点「使用配对码配对设备」（弹窗 8 秒没出码才允许重点一次） */
+    /** 已点「使用配对码配对设备」（弹窗 8 秒没出码才允许重点）。m10：上限 2→4 */
     @Volatile private var pairClicked = false
     private var pairTries = 0
+    private const val PAIR_MAX = 4
 
     /** 验证代数：新调度的验证自动作废旧的（ShizukuX timeoutGeneration 同款） */
     @Volatile private var verifyGen = 0
@@ -134,10 +142,16 @@ object Wheel {
     private val DEV_KEYS = listOf("开发者选项", "Developer options", "USB 调试", "USB debugging")
     private val WD_KEYS = listOf("无线调试", "Wireless debugging")
 
+    // m10：列表页与详情页的分界——两词都在=开发者选项列表页，只有前者=无线调试详情页
+    private val USB_KEYS = listOf("USB 调试", "USB debugging")
+
+    // m10：代开开关后 HyperOS 可能弹「允许无线调试？」系统确认框——只在这一时间窗内找这些按钮
+    private val CONFIRM_KEYS = listOf("允许", "确定", "开启", "Allow", "OK", "Turn on")
+
     fun arm(ctx: Context) {
         busy = false
         rowClicked = false; rowTries = 0
-        switchClicked = false; switchTries = 0
+        switchClicked = false; switchTries = 0; lastSwitchAt = 0L
         pairClicked = false; pairTries = 0
         lastScrollAt = 0L; scrolls = 0
         verifyGen++
@@ -228,13 +242,28 @@ object Wheel {
             return true
         }
 
-        // 2) 页识别（m7）：详情页认 IP 地址/配对码入口/已配对设备；开发者选项页认标题与「USB 调试」
-        val isDetail = hasText(root, DETAIL_KEYS)
+        // 2) 页识别（m7 + m10 补全）：详情页认 IP 地址/配对码入口/已配对设备；
+        //    开发者选项页认标题与「USB 调试」。m10 补关键判据——无线调试开关 OFF 时
+        //    详情页只有总开关一个可见项（配对入口/IP/已配对全部隐藏），原判据一个都命中不了，
+        //    轮椅就在详情页干等死锁（真机「手动点进去没连上就返回」的根因）：
+        //    「有无线调试字样且无 USB 调试字样」也是详情页（列表页两词都有，详情页只有前者）。
+        val isDetail = hasText(root, DETAIL_KEYS) ||
+                (hasText(root, WD_KEYS) && !hasText(root, USB_KEYS))
         val isDev = !isDetail && hasText(root, DEV_KEYS)
 
         // 3) 无线调试详情页：先保总开关 ON，再点「使用配对码配对设备」（全是一次性点击 + 验证）。
         //    m6/m7 教训：详情页上绝不滚动（一滚就滑过配对码入口、落进已配对列表）
         if (isDetail) {
+            // m10：代开开关后的 6 秒内树里出现「允许/确定/开启」按钮 → 替用户点确认
+            // （HyperOS 开无线调试可能弹系统确认框，没人点它开关就开不上，链断在这里）
+            if (switchTries > 0 && System.currentTimeMillis() - lastSwitchAt < 6_000) {
+                val okBtn = findRow(root, CONFIRM_KEYS)
+                if (okBtn != null) {
+                    clickNode(svc, okBtn)
+                    Log.add("轮椅模式：已代点系统确认「" + (okBtn.text ?: okBtn.contentDescription ?: "允许") + "」")
+                    return false
+                }
+            }
             val sw = findSwitch(root)
             if (sw != null) {
                 val on = try {
@@ -243,38 +272,41 @@ object Wheel {
                     false
                 }
                 if (on) {
-                    clickPairEntry(root)
-                } else if (!switchClicked && switchTries < 3) {
+                    clickPairEntry(svc, root)
+                } else if (!switchClicked && switchTries < SWITCH_MAX) {
                     switchClicked = true
                     switchTries++
-                    sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    lastSwitchAt = System.currentTimeMillis()
+                    clickNode(svc, sw)
                     Log.add("轮椅模式：已代开「无线调试」总开关（第 $switchTries 次）")
-                    verify(2_500) { if (switchTries < 3) switchClicked = false }   // 没开上 → 允许重试
+                    verify(2_500) { if (switchTries < SWITCH_MAX) switchClicked = false }   // 没开上 → 允许重试
                 }
                 return false
             }
             // 总开关没找到但配对码入口在（个别 ROM 布局）→ 直接点入口
-            clickPairEntry(root)
+            clickPairEntry(svc, root)
             return false
         }
 
-        // 4) 开发者选项页：代点「无线调试」行进详情页（fragment_args_key 已让设置自己滚到并高亮该行）
+        // 4) 开发者选项页：代点「无线调试」行进详情页（fragment_args_key 已让设置自己滚到并高亮该行）。
+        //    m10：ACTION_CLICK 无效（HyperOS 高亮行点击容器不响应无障碍点击）时
+        //    clickNode 自动降级坐标手势点击——真机「停在入口光标闪动处」的根因
         if (isDev) {
-            if (!rowClicked && rowTries < 3) {
+            if (!rowClicked && rowTries < ROW_MAX) {
                 val node = findRow(root, WD_KEYS)
                 if (node != null) {
                     rowClicked = true
                     rowTries++
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    Log.add("轮椅模式：已代点「无线调试」进入开关页（第 $rowTries 次）")
-                    verify(2_500) { if (rowTries < 3) rowClicked = false }   // 没进详情页 → 允许重试
+                    clickNode(svc, node)
+                    Log.add("轮椅模式：已代点「无线调试」进入开关页（第 $rowTries 次" + (if (rowTries > 1) "，坐标点击" else "") + "）")
+                    verify(2_500) { if (rowTries < ROW_MAX) rowClicked = false }   // 没进详情页 → 允许重试
                     return false
                 }
             }
             // 兜底：行确实不在视野（fragment_args_key 失效的 ROM 才会走到）→ 有界滚动来回找；
             // 2 秒一屏、最多 12 屏，5 屏一轮回（3 前 2 后）——不再一路 FORWARD 冲到底
             val now = System.currentTimeMillis()
-            if (rowTries < 3 && scrolls < 12 && now - lastScrollAt > 2_000) {
+            if (rowTries < ROW_MAX && scrolls < 12 && now - lastScrollAt > 2_000) {
                 val sc = findScrollable(root) ?: return false
                 lastScrollAt = now
                 scrolls++
@@ -292,20 +324,55 @@ object Wheel {
         return false
     }
 
-    /** 点「使用配对码配对设备」：一次性点击 + 8 秒验证（弹窗没出码 → 作废标志允许重点，最多 2 次） */
+    /** 点「使用配对码配对设备」：一次性点击 + 8 秒验证（弹窗没出码 → 作废标志允许重点） */
     @Synchronized
-    private fun clickPairEntry(root: AccessibilityNodeInfo) {
-        if (pairClicked || pairTries >= 2) return
+    private fun clickPairEntry(svc: AccessibilityService, root: AccessibilityNodeInfo) {
+        if (pairClicked || pairTries >= PAIR_MAX) return
         val node = findRow(root, PAIR_ENTRY_KEYS) ?: return
         pairClicked = true
         pairTries++
-        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        clickNode(svc, node)
         Log.add("轮椅模式：已代点「使用配对码配对设备」（第 $pairTries 次）")
         verify(8_000) {
-            if (!busy && pairTries < 2) {
+            if (!busy && pairTries < PAIR_MAX) {
                 pairClicked = false
                 Log.add("轮椅模式：配对码弹窗未出现，准备重点")
             }
+        }
+    }
+
+    /**
+     * m10：统一点击——先 ACTION_CLICK，节点不接（返回 false）就降级坐标手势点击
+     * （dispatchGesture 点节点屏幕中心，物理点击必中）。HyperOS 开发者选项页的
+     * 深链高亮行、部分不可点击容器里的行，ACTION_CLICK 常常无效——m8 及之前轮椅
+     * 点三下没反应就永远干等（真机「停在入口光标闪动处」），就是它。手势只在设置窗口树内执行，不会误触其它应用。
+     */
+    private fun clickNode(svc: AccessibilityService, node: AccessibilityNodeInfo?): Boolean {
+        val n = node ?: return false
+        val ok = try {
+            n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (t: Throwable) {
+            false
+        }
+        return ok || tapNode(svc, n)
+    }
+
+    /** m10：坐标手势点击（点节点屏幕中心，短按 48ms） */
+    private fun tapNode(svc: AccessibilityService, node: AccessibilityNodeInfo?): Boolean {
+        val n = node ?: return false
+        return try {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return false
+            val p = Path()
+            p.moveTo(r.exactCenterX(), r.exactCenterY())
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(p, 0, 48))
+                .build()
+            svc.dispatchGesture(g, null, null)
+            true
+        } catch (t: Throwable) {
+            false
         }
     }
 

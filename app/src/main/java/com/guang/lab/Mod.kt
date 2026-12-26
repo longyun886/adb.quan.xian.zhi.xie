@@ -182,10 +182,14 @@ object ModAuto {
  * 用户裁定：无论哪条方案，光实验室自身本体也要拿到全部相应权限。
  * 实现 = 把「一键授权」脚本跑给自己（Ops.grantScript 对任意包都成立，自己也不例外）：
  * 运行时权限（含 WRITE_SECURE_SETTINGS / READ_LOGS / DUMP 等 shell 可授的高价值权限，
- * m9 起已进 manifest，Repo.describe(self) 才会带出来）+ AppOps 全量 +
- * 自己的无障碍监听（Shizuku↔无障碍回环的正手）+ 电池白名单。
+ * m9 起已进 manifest，Repo.describe(self) 才会带出来）+ AppOps 全量 + 电池白名单。
  *
- * 幂等（pm grant/appops/settings put 全是覆盖写），成功一次后本进程不再跑；
+ * m10 关键修正——不再给「自己」静默写无障碍：
+ * 给自己 settings put enabled_accessibility_services 会触发 HyperOS 对
+ * 「应用擅自启用自身无障碍」的拦杀——Shizuku 授权成功后 3-4 秒整应用退回桌面
+ * 的主因（对别的应用写不受影响，那条链保留）。自家无障碍改为引导手动开一次。
+ *
+ * 幂等（pm grant/appops 全是覆盖写），成功一次后本进程不再跑；
  * 触发点：配对成功（轮椅/手动/通知栏）、Shizuku 授权成功、首页探活发现通道可用。
  */
 object SelfPreset {
@@ -200,16 +204,32 @@ object SelfPreset {
         Thread {
             try {
                 if (done.get()) return@Thread
-                val t = Repo.describe(app, app.packageName) ?: return@Thread
-                val script = Ops.grantScript(app, t, false) ?: return@Thread
+                Log.add("本体自预设：开始（通道优先 " + Prefs.chan(app) + "）")
+                val t0 = Repo.describe(app, app.packageName) ?: run {
+                    Log.add("本体自预设：读不到自身清单（异常），跳过")
+                    return@Thread
+                }
+                // m10：剥掉无障碍/通知监听段——见对象注释
+                val t = t0.copy(accessibility = emptyList(), listeners = emptyList())
+                val script = Ops.grantScript(app, t, false, includeA11y = false) ?: run {
+                    Log.add("本体自预设：脚本没生成（异常），跳过")
+                    return@Thread
+                }
                 val r = Priv.exec(app, script, 90_000)
                 if (r.ok) {
                     done.set(true)
-                    Log.add("本体自预设：已配齐（" + r.chan.title + " 通道）——权限/AppOps/无障碍监听/电池白名单")
+                    Log.add("本体自预设：权限/AppOps/电池白名单已配齐（" + r.chan.title + " 通道）")
+                    if (!A11yTools.boundBySystem(app)) {
+                        Log.add("本体自预设：无障碍监听未开——手动开一次（通知已发，点开直达设置页）；开好之后保活自动维持，不再需要")
+                        PairNotify.nudgeA11y(app)
+                    } else {
+                        Log.add("本体自预设：无障碍监听已在运行，无需处理")
+                    }
                 } else {
                     Log.add("本体自预设：本次未成（" + (Priv.lastError ?: "通道不可用") + "），下次通道可用时自动重试")
                 }
             } catch (t: Throwable) {
+                Log.add("本体自预设：异常 " + (t.message ?: t.javaClass.simpleName) + "，下次通道可用时自动重试")
             } finally {
                 running = false
             }

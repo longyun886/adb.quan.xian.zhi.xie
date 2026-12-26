@@ -58,6 +58,7 @@ class MainActivity : Activity() {
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { code, res ->
         if (code == REQ_SHIZUKU) {
+            Log.add("Shizuku 授权回调：res=$res（0=允许）")
             refreshChip()
             toast(if (res == 0) "Shizuku 已授权" else "Shizuku 拒绝授权")
             if (res == 0) SelfPreset.run(this)   // m9：通道活了 → 本体自预设（把权限配给自己）
@@ -68,6 +69,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.init(this)   // m1③：记录持久化——拉后台/重启不丢（需求③）
+        CrashGuard.install(this)   // m10：崩溃/异常退出自证——上次死因回收进记录页 + 本进程未捕获异常落盘
         Lang.init(this)   // v1.23：语言（简/繁/英/跟随系统）
         HiddenApi.unseal()   // m5：隐藏 API 解封——无线调试配对要反射 Conscrypt 黑名单接口，进程早期一次到位
 
@@ -132,11 +134,17 @@ class MainActivity : Activity() {
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val navBar = box(false)
-        navBar.setPadding(px(4f), px(6f), px(4f), px(8f))
+        navBar.setPadding(px(4f), px(6f), px(4f), px(10f))
+        // m10：底部导航玻璃化（用户需求：采用 ShizukuX 的玻璃化）——
+        // 半透渐变（顶透→底微实）透出主题背景，代替原来的实底色；
+        // 上加一道 1px 高光分隔线，与选中玻璃胶囊同一套白色描边语言。
         navBar.background = GradientDrawable().apply {
-            setColor(col(R.color.bg_1))
-            setStroke(px(1f), col(R.color.divider))
+            orientation = GradientDrawable.Orientation.TOP_BOTTOM
+            colors = intArrayOf(0x521A1D2A, 0xD91A1D2A.toInt())
         }
+        val gloss = View(this)
+        gloss.setBackgroundColor(0x1AFFFFFF)
+        root.addView(gloss, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1f)))
         buildNav(navBar)
         root.addView(navBar)
 
@@ -257,7 +265,8 @@ class MainActivity : Activity() {
             (v.getChildAt(1) as TextView).setTextColor(c)
             holder.background = if (on) GradientDrawable().apply {
                 cornerRadius = px(15f).toFloat()
-                setColor(col(R.color.nav_pill))
+                setColor(0x26FFFFFF)          // m10：玻璃胶囊——半透白底
+                setStroke(px(1f), 0x47FFFFFF) // 白描边高光（ShizukuX 玻璃化同语言）
             } else null
             if (on) Anim.pop(holder) else {
                 holder.scaleX = 1f
@@ -700,8 +709,8 @@ class MainActivity : Activity() {
                         "· 第二击（备用）：万一自动链卡住，你在系统里手动点「使用配对码配对设备」，码照样自动读、自动配；配对码也会出现在系统通知里\n" +
                         "· m9：配对端口直接从弹窗里读（码下方那对 IP:端口），不再依赖 mDNS 找端口——旧端口正是配对报 BufferOverflowException 的根源\n" +
                         "· 每步点完自动验证，失败自动重试（有限次）；全程不发一屏滚动，不会再滑进已配对列表\n" +
-                        "· 配对成功自动返回本应用，并顺手把本应用的权限一次配齐（本体自预设：通知/悬浮窗/无障碍监听/电池白名单等）\n" +
-                        "· 无障碍监听没开时会先引导开启，之后由通道/保活自动维持\n\n" +
+                        "· 配对成功自动返回本应用，并顺手把本应用的权限一次配齐（本体自预设：通知/悬浮窗/电池白名单等；无障碍监听需手动开一次，静默写会被系统拦截）\n" +
+                        "· 无障碍监听没开时会引导手动开启（开一次终身有效）；每次点击都带坐标点击兜底，页面卡住不再干等\n\n" +
                         "【设置页】应用预设（新装应用自动强停/授权，可单个/批次）· 索引字号滑块 · 保活开关"
             )
             .setPositiveButton("知道了", null)
@@ -935,7 +944,7 @@ class MainActivity : Activity() {
         c2.addView(rWheel)
         c2.addView(
             tv(
-                "轮椅模式：无障碍读屏自动配对。第一击这里——自动打开开发者选项并定位到「无线调试」（设置自己滚过去）；开关没开由无障碍代开、代点「使用配对码配对设备」；配对码与配对端口都从弹窗里直接读（不再依赖 mDNS 找端口——旧端口正是配对报 BufferOverflowException 的根源）；配对成功自动返回本应用，并把本应用自己的权限一次配齐（本体自预设）。第二击是备用：万一自动链卡住，你手动点「使用配对码配对设备」，码照样自动读、自动配。无障碍监听没开时会先引导开启。",
+                "轮椅模式：无障碍读屏自动配对。第一击这里——自动打开开发者选项并定位到「无线调试」（设置自己滚过去）；开关没开由无障碍代开、代点「使用配对码配对设备」；配对码与配对端口都从弹窗里直接读（不再依赖 mDNS 找端口——旧端口正是配对报 BufferOverflowException 的根源）；配对成功自动返回本应用，并把本应用自己的权限一次配齐（本体自预设）。第二击是备用：万一自动链卡住，你手动点「使用配对码配对设备」，码照样自动读、自动配。无障碍监听没开时会引导手动开启（系统不允许静默写，开一次终身有效）。",
                 10.5f, R.color.fg_2
             ).apply { setPadding(0, px(5f), 0, 0) }
         )
@@ -1151,26 +1160,16 @@ class MainActivity : Activity() {
 
     // ---------- m4 轮椅模式（配对辅助） ----------
 
-    /** 轮椅模式入口：无障碍没绑先想办法开（有通道→静默开；没通道→手动引导），开了就武装并跳设置 */
+    /** 轮椅模式入口：无障碍没绑就引导手动开（m10：不再静默写自家无障碍——
+     *  给自己写 enabled_accessibility_services 会触发 HyperOS 拦杀，
+     *  就是 Shizuku 授权后 3-4 秒整应用退回桌面那事）；绑着就直接武装 */
     private fun wheelStart() {
         if (!Adb.supported()) {
             toast("需要 Android 11 及以上")
             return
         }
         if (!A11yTools.boundBySystem(this)) {
-            runBg {
-                val st = Priv.status(this)
-                if (st.shizukuPerm || Adb.connected || ShellDaemon.cached() || st.root) {
-                    A11yTools.ensureWatcher(this)   // 有通道：静默把监听服务写开
-                    Thread.sleep(1500)
-                    main.post {
-                        if (A11yTools.boundBySystem(this)) wheelArm()
-                        else wheelGuide("已尝试静默开启，但还没绑上（可能受 HyperOS「受限设置」拦截）——手动开一次：")
-                    }
-                } else {
-                    main.post { wheelGuide("现在没有可用通道，没法静默开启，需要手动开一次（只需一次）：") }
-                }
-            }
+            wheelGuide("系统不允许应用静默开启自己的无障碍（写了会被拦截）——手动开一次终身有效：")
         } else wheelArm()
     }
 
@@ -1476,8 +1475,8 @@ class MainActivity : Activity() {
         cA11y.addView(
             tv(
                 if (Lang.isEn())
-                    "Binds an app to its accessibility service: when that app comes to the foreground, the service is enabled silently (shell writes secure settings, no system page).\nThis app's own watcher service is enabled automatically."
-                else "为指定应用绑定它的无障碍服务：那个应用一回到前台，就静默把服务打开（shizuku 直写 secure settings，不弹设置页）。\n本应用自己的监听服务会被自动开启。",
+                    "Binds an app to its accessibility service: when that app comes to the foreground, the service is enabled silently (shell writes secure settings, no system page).\nThis app's own watcher service must be enabled manually once (silent self-enable is blocked by the system)."
+                else "为指定应用绑定它的无障碍服务：那个应用一回到前台，就静默把服务打开（shizuku 直写 secure settings，不弹设置页）。\n本应用自己的监听服务需手动开一次（系统拦截静默自启，开好后终身有效）。",
                 11.5f, R.color.fg_1
             ).apply { setPadding(0, px(6f), 0, 0) }
         )
@@ -1489,7 +1488,10 @@ class MainActivity : Activity() {
         swWatch.buttonTintList = ColorStateList.valueOf(col(R.color.accent_purple))
         cA11y.addView(switchRow(swWatch) { b ->
             Prefs.setA11yWatch(this, b)
-            if (b) A11yTools.ensureWatcher(this)
+            if (b && !A11yTools.boundBySystem(this)) {
+                // m10：不静默写自家无障碍（HyperOS 拦杀）——发引导通知，手动开一次
+                PairNotify.nudgeA11y(this)
+            }
         })
         val bindState = tv(Lang.t("监听服务：检测中…"), 11f, R.color.fg_2)
         bindState.setPadding(0, px(6f), 0, 0)
@@ -1559,7 +1561,6 @@ class MainActivity : Activity() {
                             val m = Prefs.a11yMap(this)
                             m[e.pkg] = svcs[0]
                             Prefs.setA11yMap(this, m)
-                            A11yTools.ensureWatcher(this)
                             renderA11y()
                             toast("已绑定：" + e.label)
                         }
@@ -1570,7 +1571,6 @@ class MainActivity : Activity() {
                                     val m = Prefs.a11yMap(this)
                                     m[e.pkg] = svcs[i]
                                     Prefs.setA11yMap(this, m)
-                                    A11yTools.ensureWatcher(this)
                                     renderA11y()
                                     toast("已绑定：" + e.label)
                                 }

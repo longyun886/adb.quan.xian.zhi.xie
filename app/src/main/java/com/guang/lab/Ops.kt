@@ -67,19 +67,27 @@ object Ops {
         "android.permission.MANAGE_EXTERNAL_STORAGE"
     )
 
-    fun grantScript(ctx: Context, t: Target, revoke: Boolean): String? {
+    /**
+     * 一键授权 / 撤销的合并脚本。
+     * m10：includeA11y=false 时剥掉无障碍/通知监听写入段——给「自己」跑时用：
+     * 静默写 enabled_accessibility_services 触发 HyperOS 对「应用擅自启用自身无障碍」
+     * 的拦杀（Shizuku 授权后 3-4 秒整应用退回桌面的主因）。对别的应用不受影响。
+     */
+    fun grantScript(ctx: Context, t: Target, revoke: Boolean, includeA11y: Boolean = true): String? {
         if (!PKG.matches(t.pkg)) return null
         val fn = if (revoke) "p" else "g"
         // API_V23 由脚本里 1.5 段专门处理，避免授两遍
         val perms = t.perms.filter {
             PERM.matches(it) && it !in APPOP_ONLY && it != "moe.shizuku.manager.permission.API_V23"
         }
+        val acc = if (includeA11y) t.accessibility else emptyList()
+        val nl = if (includeA11y) t.listeners else emptyList()
         return raw(ctx, if (revoke) R.raw.revoke else R.raw.grant)
             .replace("__PKG__", t.pkg)
             .replace("__PERMS__", perms.joinToString("\n") { "$fn '$it'" })
             .replace("__OPS__", APPOPS.joinToString("\n") { "s '$it'" })
-            .replace("__ACC__", t.accessibility.filter { CLS.matches(it) }.joinToString("\n") { "a '$it'" })
-            .replace("__NL__", t.listeners.filter { CLS.matches(it) }.joinToString("\n") { "l '$it'" })
+            .replace("__ACC__", acc.filter { CLS.matches(it) }.joinToString("\n") { "a '$it'" })
+            .replace("__NL__", nl.filter { CLS.matches(it) }.joinToString("\n") { "l '$it'" })
             .replace("__ADMIN__", t.admins.filter { CLS.matches(it) }.joinToString("\n") { "d '$it'" })
     }
 

@@ -66,6 +66,42 @@ object PairNotify {
         } catch (t: Throwable) {
         }
     }
+
+    // ---------- m10：自家无障碍引导（不再静默写系统表） ----------
+
+    private const val NID_NUDGE = 39449
+    private const val NUDGE_GAP = 86_400_000L   // 同一条提醒 24 小时内最多来一次，不骚扰
+
+    /**
+     * m10：无障碍监听未绑时的引导通知——点开直达系统无障碍设置页，手动开一次终身有效。
+     * 取代 m4~m9 的「静默写 enabled_accessibility_services」：对自己静默写会触发
+     * HyperOS 拦杀（整应用退回桌面），对别人写不受影响（那部分保留原样）。
+     */
+    fun nudgeA11y(ctx: Context) {
+        try {
+            val sp = ctx.getSharedPreferences("guang", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            if (now - sp.getLong("a11y_nudge_at", 0L) < NUDGE_GAP) return
+            sp.edit().putLong("a11y_nudge_at", now).apply()
+
+            ensureChannel(ctx)
+            val pi = PendingIntent.getActivity(
+                ctx, 0,
+                Intent("android.settings.ACCESSIBILITY_SETTINGS"),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val b = Notification.Builder(ctx, CH)
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle(Lang.t(ctx, "无障碍监听还没开（手动开一次）"))
+                .setContentText(Lang.t(ctx, "系统不允许应用静默开启自己的无障碍（静默写会被拦截）。点这里去无障碍设置，找到「光 · 实验室」开启监听服务。开一次之后保活自动维持。"))
+                .setStyle(Notification.BigTextStyle().bigText(Lang.t(ctx, "系统不允许应用静默开启自己的无障碍（静默写会被拦截）。点这里去无障碍设置，找到「光 · 实验室」开启监听服务。开一次之后保活自动维持。")))
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(pi)
+            nm(ctx).notify(NID_NUDGE, b.build())
+        } catch (t: Throwable) {
+        }
+    }
 }
 
 /** 通知栏 RemoteInput 的回填接收器：拿到 6 位码直接进配对流程 */

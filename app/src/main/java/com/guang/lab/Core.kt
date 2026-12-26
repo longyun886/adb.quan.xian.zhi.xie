@@ -235,6 +235,54 @@ object Log {
     }
 }
 
+/**
+ * m10 · 崩溃/异常退出自证：
+ *
+ * 三个历史难题（m3 Conscrypt、m5 BufferOverflow、m9 授权后 3-4 秒退桌面）都因
+ * “没有留密的栈”只能靠推理定位。本对象把每次未捕获异常（任何线程）同步落盘
+ * files/crash_last.txt，下次启动时写进 Log（记录页可见）后删除。
+ * 写文件必须在默认处理器继续杀进程之前完成，所以这里是同步 writeText。
+ */
+object CrashGuard {
+    private const val FILE = "crash_last.txt"
+    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+    private var installed = false
+
+    /** 入口 Activity onCreate 里调一次：先回收上次崩溃报告，再装默认未捕获处理器 */
+    fun install(ctx: Context) {
+        if (installed) return
+        try {
+            installed = true
+        } catch (t: Throwable) {
+        }
+        val f = java.io.File(ctx.filesDir, FILE)
+        if (f.exists()) {
+            try {
+                val s = f.readText()
+                if (s.isNotBlank()) {
+                    Log.add("上次异常退出（回收的崩溃报告）：" + s.lineSequence().take(3).joinToString(" ⏎ ").take(200))
+                }
+            } catch (t: Throwable) {
+            }
+            try {
+                f.delete()
+            } catch (t: Throwable) {
+            }
+        }
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                f.writeText(
+                    "thread=" + t.name + " at " + fmt.format(Date()) + "\n" +
+                            android.util.Log.getStackTraceString(e).take(1400)
+                )
+            } catch (t2: Throwable) {
+            }
+            prev?.uncaughtException(t, e)
+        }
+    }
+}
+
 object Prefs {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("guang", Context.MODE_PRIVATE)
 
